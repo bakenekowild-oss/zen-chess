@@ -42,6 +42,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.exp
@@ -52,7 +53,7 @@ class MainActivity : Activity() {
     private enum class Mode { PLAY, PUZZLE, LESSON, ANALYSIS }
     private enum class Tab { PLAY, REVIEW, PUZZLES, COURSES }
     // v4: separate clear pages. Board is shown only on pages that need it.
-    private enum class Page { HOME, PLAY, LEARN, LESSON, TECHNIQUES, PUZZLES, REVIEW, CHESSCOM, PROFILE }
+    private enum class Page { HOME, PLAY, LEARN, LESSON, TECHNIQUES, PUZZLES, REVIEW, CHESSCOM, STATS, PROFILE }
 
     private val prefs by lazy { getSharedPreferences("zen_chess", Context.MODE_PRIVATE) }
     private val executor = Executors.newSingleThreadExecutor()
@@ -104,6 +105,8 @@ class MainActivity : Activity() {
     private var page: Page = Page.HOME
     @Volatile private var batchCancelled: Boolean = false
     private var batchRunning: Boolean = false
+    @Volatile private var statsCancelled: Boolean = false
+    private var statsRunning: Boolean = false
     private var lastReportText: String = ""
 
     // Puzzle / lesson
@@ -148,6 +151,11 @@ class MainActivity : Activity() {
     private lateinit var batchStatusView: TextView
     private lateinit var profilePanel: LinearLayout
     private lateinit var profileLayout: LinearLayout
+    private lateinit var statsPanel: LinearLayout
+    private lateinit var statsLayout: LinearLayout
+    private lateinit var statsUserEdit: EditText
+    private lateinit var statsStatusView: TextView
+    private lateinit var statsProgress: ProgressBar
     private val navButtons = mutableMapOf<Page, Button>()
     private lateinit var modeButton: Button
     private lateinit var levelButton: Button
@@ -236,12 +244,12 @@ class MainActivity : Activity() {
         navRow.setPadding(0, dp(10), 0, dp(4))
         val navItems = listOf(
             Page.HOME to "⌂ Home", Page.PLAY to "♞ Play", Page.LEARN to "♝ Learn",
-            Page.PUZZLES to "♟ Puzzles", Page.REVIEW to "★ Review",
-            Page.CHESSCOM to "♚ Chess.com", Page.PROFILE to "♔ Profile"
+            Page.PUZZLES to "♟ Puzzle", Page.REVIEW to "★ Review",
+            Page.CHESSCOM to "♚ Games", Page.STATS to "📊 Stats", Page.PROFILE to "♔ Profile"
         )
         for ((pg, text) in navItems) {
             val b = actionButton(text) { showPage(pg) }
-            b.textSize = 11f
+            b.textSize = 10f
             b.setPadding(dp(2), dp(8), dp(2), dp(8))
             navButtons[pg] = b
             navRow.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -414,7 +422,7 @@ class MainActivity : Activity() {
         chessComPanel = panel()
         val ccInfo = label(
             "Enter your Chess.com username once. Password is NEVER needed.\n" +
-                "Tap Analyse All Games: the app fetches your latest 40 games and analyses EVERY game automatically, " +
+                "Tap Analyse All Games: the app fetches your latest 100 games and analyses EVERY game automatically (about 10-15 minutes, keep phone charging; Cancel gives a partial report), " +
                 "then shows your common mistakes and improvement plan.",
             14f, Color.parseColor("#E8F0FF"))
         ccInfo.setPadding(0, 0, 0, dp(10)); chessComPanel.addView(ccInfo)
@@ -447,6 +455,35 @@ class MainActivity : Activity() {
         profilePanel = panel()
         profileLayout = LinearLayout(this); profileLayout.orientation = LinearLayout.VERTICAL
         profilePanel.addView(profileLayout); root.addView(profilePanel)
+
+        statsPanel = panel()
+        val statsInfo = label(
+            "All-time stats from your FIRST Chess.com game to today. Username only, password is NEVER needed.\n" +
+                "Refresh fetches every archive month (metadata only, fast) plus your ratings. " +
+                "Accuracy, blunders and phase weakness come from the latest-100 engine batch analysis.",
+            14f, Color.parseColor("#E8F0FF"))
+        statsInfo.setPadding(0, 0, 0, dp(10)); statsPanel.addView(statsInfo)
+        statsUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
+        statsPanel.addView(statsUserEdit)
+        val statsRow = LinearLayout(this); statsRow.orientation = LinearLayout.HORIZONTAL
+        statsRow.setPadding(0, dp(10), 0, 0)
+        statsRow.addView(actionButton("Refresh All-Time Stats", true) {
+            fetchAllStats(statsUserEdit.text.toString().trim())
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f))
+        statsRow.addView(actionButton("Cancel") {
+            statsCancelled = true
+            statsStatusView.text = "Cancelling after current month..."
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        statsPanel.addView(statsRow)
+        statsProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        statsProgress.max = 100; statsProgress.progress = 0
+        val spLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16))
+        spLp.topMargin = dp(12); statsProgress.layoutParams = spLp
+        statsPanel.addView(statsProgress)
+        statsStatusView = label("", 14f, Color.parseColor("#C6FF00"))
+        statsStatusView.setPadding(0, dp(8), 0, dp(4)); statsPanel.addView(statsStatusView)
+        statsLayout = LinearLayout(this); statsLayout.orientation = LinearLayout.VERTICAL
+        statsPanel.addView(statsLayout); root.addView(statsPanel)
 
         scrollView = ScrollView(this)
         scrollView.addView(root)
@@ -498,6 +535,7 @@ class MainActivity : Activity() {
         reviewPanel.visibility = if (pg == Page.REVIEW) View.VISIBLE else View.GONE
         chessComPanel.visibility = if (pg == Page.CHESSCOM) View.VISIBLE else View.GONE
         profilePanel.visibility = if (pg == Page.PROFILE) View.VISIBLE else View.GONE
+        statsPanel.visibility = if (pg == Page.STATS) View.VISIBLE else View.GONE
         val (title, help) = when (pg) {
             Page.HOME -> "⌂ Home" to "Choose one thing. Play, learn, solve, or analyse all your Chess.com games."
             Page.PLAY -> "♞ Play" to "Play vs AI or 2 players. Hint = best move. Undo takes back the AI move so you can play it yourself."
@@ -507,6 +545,7 @@ class MainActivity : Activity() {
             Page.PUZZLES -> "♟ Puzzles" to "First from your own mistakes, then your weakest type. Find the best move."
             Page.REVIEW -> "★ Game Review" to "Analyse a game move by move: symbols, best move arrow, explanation, 10-step plan."
             Page.CHESSCOM -> "♚ Chess.com Batch Analysis" to "Username only, no password. All latest games analysed automatically."
+            Page.STATS -> "📊 All-Time Stats" to "Better than Chess.com stats: ratings, trends, colour, openings, streaks and insights from ALL your games."
             Page.PROFILE -> "♔ Profile & Progress" to "Your record, lessons, puzzles, mistakes and weakest area."
         }
         pageTitleView.text = title
@@ -525,6 +564,7 @@ class MainActivity : Activity() {
             Page.HOME -> buildHome()
             Page.PROFILE -> buildProfile()
             Page.LEARN -> buildCourses()
+            Page.STATS -> buildStats()
             Page.PUZZLES -> if (mode != Mode.PUZZLE) nextPuzzle()
             else -> {}
         }
@@ -587,8 +627,11 @@ class MainActivity : Activity() {
                 (weakestType()?.let { "\nWeakest area: $it" } ?: "\nReview a game to create puzzles from your mistakes."),
             "Solve Puzzles") { showPage(Page.PUZZLES) }
         addCard(homeLayout, "♚ Analyse All Chess.com Games",
-            "Enter username once. Your latest 40 games are analysed automatically. See common mistakes among all games and your improvement plan.",
+            "Enter username once. Your latest 100 games are analysed automatically (about 10-15 minutes). See common mistakes among all games and your improvement plan.",
             "Batch Analysis") { showPage(Page.CHESSCOM) }
+        addCard(homeLayout, "📊 All-Time Stats",
+            "Ratings, trends, openings, colour split, streaks and insights from ALL your Chess.com games, first game to today.",
+            "Open Stats") { showPage(Page.STATS) }
         addCard(homeLayout, "♔ Your Progress",
             "Record vs AI: W " + prefs.getInt("wins", 0) + "  L " + prefs.getInt("losses", 0) +
                 "  D " + prefs.getInt("draws", 0) + "\nLessons  " + barText(lessonsDone(), totalLessons()),
@@ -1756,7 +1799,9 @@ class MainActivity : Activity() {
         val blackResult: String,
         val endTimeSec: Long,
         val timeClass: String,
-        val url: String
+        val url: String,
+        val whiteRating: Int = 0,
+        val blackRating: Int = 0
     )
 
     private fun parsePgn(pgnRaw: String): ImportedGame? {
@@ -2103,7 +2148,7 @@ class MainActivity : Activity() {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 20000
-        conn.setRequestProperty("User-Agent", "ZenChess/4.1 (Android; contact: app user)")
+        conn.setRequestProperty("User-Agent", "ZenChess/5.0 (Android; contact: app user)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
@@ -2155,7 +2200,7 @@ class MainActivity : Activity() {
                 val months = (0 until archives.length()).map { archives.getString(it) }
                     .takeLast(12).reversed()
                 for (monthUrl in months) {
-                    if (batchCancelled || games.size >= 40) break
+                    if (batchCancelled || games.size >= 100) break
                     val monthJson = JSONObject(httpGet(monthUrl))
                     val arr = monthJson.optJSONArray("games") ?: continue
                     for (i in 0 until arr.length()) {
@@ -2172,11 +2217,13 @@ class MainActivity : Activity() {
                             blackResult = black?.optString("result", "") ?: "",
                             endTimeSec = g.optLong("end_time", 0L),
                             timeClass = g.optString("time_class", ""),
-                            url = g.optString("url", "")))
+                            url = g.optString("url", ""),
+                            whiteRating = white?.optInt("rating", 0) ?: 0,
+                            blackRating = black?.optInt("rating", 0) ?: 0))
                     }
                 }
                 games.sortByDescending { it.endTimeSec }
-                val top = games.take(40)
+                val top = games.take(100)
                 if (top.isEmpty()) throw IllegalStateException("NO_GAMES")
                 // ---- Batch analysis: ALL games, automatically ----
                 val results = mutableListOf<BatchGameResult>()
@@ -2563,6 +2610,7 @@ class MainActivity : Activity() {
         }
         lastReportText = report.toString()
         prefs.edit().putString("batch_report_text", lastReportText).apply()
+        saveAnalysedStats(username, results)
         scrollToTop()
     }
 
@@ -2600,6 +2648,629 @@ class MainActivity : Activity() {
                 " (" + username + ").\n",
             dedupeKey = "chesscom:" + (if (g.url.isNotEmpty()) g.url else g.pgn.hashCode().toString())
         )
+    }
+
+
+    // ---------- v5 Stats: all-time, better than Chess.com stats ----------
+    private data class RatingStat(
+        val label: String, val icon: String, val current: Int, val best: Int,
+        val wins: Int, val losses: Int, val draws: Int
+    )
+    private data class StatGame(
+        val endTime: Long, val timeClass: String, val userWhite: Boolean,
+        val outcome: String, val userRating: Int, val oppRating: Int,
+        val opponent: String, val opening: String, val eco: String
+    )
+    private data class AnalysedStat(
+        val endTime: Long, val timeClass: String, val userWhite: Boolean,
+        val outcome: String, val accuracy: Int, val blunders: Int,
+        val mistakes: Int, val userRating: Int,
+        val phaseLoss: Map<String, Int>, val phaseCount: Map<String, Int>
+    )
+
+    private fun pct(part: Int, total: Int): Int =
+        if (total <= 0) 0 else (part * 100 + total / 2) / total
+    private fun scorePct(w: Int, l: Int, d: Int): Int {
+        val t = w + l + d
+        return if (t <= 0) 0 else ((w * 100 + d * 50) / t)
+    }
+    private fun fmtDate(sec: Long): String =
+        if (sec <= 0) "unknown date" else SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date(sec * 1000))
+
+    private fun openingFromPgn(pgn: String): Pair<String, String> {
+        fun header(name: String): String =
+            Regex("\\[" + name + "\\s+\"([^\"]*)\"\\]").find(pgn)?.groupValues?.get(1) ?: ""
+        val eco = header("ECO")
+        val openingHeader = header("Opening")
+        if (openingHeader.isNotBlank()) return openingHeader to eco
+        val ecoUrl = header("ECOUrl")
+        if (ecoUrl.isNotBlank()) {
+            var slug = ecoUrl.substringAfterLast("/openings/", ecoUrl.substringAfterLast("/"))
+            slug = slug.replace("-", " ").trim()
+            // Drop trailing move tokens like "3. Nf3" fragments from slug text.
+            val words = slug.split(" ").filter { it.isNotBlank() }
+            val kept = mutableListOf<String>()
+            for (w in words) {
+                if (w.matches(Regex("\\d+\\..*"))) break
+                kept.add(w)
+            }
+            val name = kept.take(6).joinToString(" ").trim()
+            if (name.isNotBlank()) return name to eco
+        }
+        // Fallback: first moves from movetext.
+        val movesText = Regex("\\[[^\\]]*\\]").replace(pgn, " ")
+            .replace(Regex("\\{[^}]*\\}"), " ")
+        val tokens = movesText.split(Regex("\\s+")).map {
+            it.replace(Regex("^\\d+\\.(\\.\\.)?"), "")
+        }.filter { it.isNotBlank() && it !in setOf("1-0", "0-1", "1/2-1/2", "*") }
+        val first = tokens.take(4).joinToString(" ")
+        return (if (first.isBlank()) "Unknown opening" else "Moves: $first") to eco
+    }
+
+    private fun saveAnalysedStats(username: String, results: List<BatchGameResult>) {
+        try {
+            val prevRaw = prefs.getString("stats_analysed_json", "") ?: ""
+            val prevUser = prefs.getString("stats_analysed_user", "") ?: ""
+            if (prevRaw.isNotBlank() && prevUser == username) {
+                val prev = parseAnalysedStats(prevRaw)
+                if (prev.isNotEmpty()) {
+                    val summary = JSONObject()
+                    summary.put("games", prev.size)
+                    summary.put("accuracy", prev.sumOf { it.accuracy } / prev.size)
+                    summary.put("blundersPer", prev.sumOf { it.blunders } * 10 / prev.size)
+                    summary.put("mistakesPer", prev.sumOf { it.mistakes } * 10 / prev.size)
+                    summary.put("at", prefs.getLong("stats_analysed_at", 0L))
+                    prefs.edit().putString("stats_prev_batch", summary.toString()).apply()
+                }
+            }
+            val arr = JSONArray()
+            for (r in results) {
+                val o = JSONObject()
+                o.put("t", r.game.endTimeSec); o.put("c", r.game.timeClass)
+                o.put("w", if (r.userWhite) 1 else 0); o.put("o", outcomeOf(r))
+                o.put("a", r.analysis.accuracy)
+                o.put("b", r.analysis.counts["Blunder"] ?: 0)
+                o.put("m", r.analysis.counts["Mistake"] ?: 0)
+                o.put("r", if (r.userWhite) r.game.whiteRating else r.game.blackRating)
+                val pl = JSONObject(); for ((k, v) in r.analysis.phaseLoss) pl.put(k, v)
+                val pc = JSONObject(); for ((k, v) in r.analysis.phaseCount) pc.put(k, v)
+                o.put("pl", pl); o.put("pc", pc)
+                arr.put(o)
+            }
+            prefs.edit()
+                .putString("stats_analysed_json", arr.toString())
+                .putString("stats_analysed_user", username)
+                .putLong("stats_analysed_at", System.currentTimeMillis() / 1000)
+                .apply()
+        } catch (e: Exception) { /* stats cache is best-effort */ }
+    }
+
+    private fun parseAnalysedStats(raw: String): List<AnalysedStat> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                fun mapOf(key: String): Map<String, Int> {
+                    val j = o.optJSONObject(key) ?: return emptyMap()
+                    val m = mutableMapOf<String, Int>()
+                    val keys = j.keys()
+                    while (keys.hasNext()) { val k = keys.next(); m[k] = j.optInt(k, 0) }
+                    return m
+                }
+                AnalysedStat(
+                    o.optLong("t", 0), o.optString("c", ""), o.optInt("w", 1) == 1,
+                    o.optString("o", "Draw"), o.optInt("a", 0), o.optInt("b", 0),
+                    o.optInt("m", 0), o.optInt("r", 0), mapOf("pl"), mapOf("pc"))
+            }.sortedBy { it.endTime }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun parseStatGames(raw: String): List<StatGame> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                StatGame(
+                    o.optLong("t", 0), o.optString("c", ""), o.optInt("w", 1) == 1,
+                    o.optString("o", "Draw"), o.optInt("r", 0), o.optInt("p", 0),
+                    o.optString("n", "?"), o.optString("g", "Unknown opening"),
+                    o.optString("e", ""))
+            }.sortedBy { it.endTime }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun parseRatingStats(raw: String): List<RatingStat> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val root = JSONObject(raw)
+            val defs = listOf(
+                Triple("chess_rapid", "Rapid", "♜"),
+                Triple("chess_blitz", "Blitz", "♞"),
+                Triple("chess_bullet", "Bullet", "♟"),
+                Triple("chess_daily", "Daily", "♝"))
+            defs.mapNotNull { (key, label, icon) ->
+                val node = root.optJSONObject(key) ?: return@mapNotNull null
+                val last = node.optJSONObject("last")
+                val best = node.optJSONObject("best")
+                val record = node.optJSONObject("record")
+                RatingStat(label, icon,
+                    last?.optInt("rating", 0) ?: 0,
+                    best?.optInt("rating", 0) ?: 0,
+                    record?.optInt("win", 0) ?: 0,
+                    record?.optInt("loss", 0) ?: 0,
+                    record?.optInt("draw", 0) ?: 0)
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun fetchAllStats(usernameRaw: String) {
+        val username = usernameRaw.trim().lowercase()
+        if (username.isEmpty() || username.any { it.isWhitespace() }) {
+            statsStatusView.text = "Type your Chess.com username exactly, without spaces. Password is never needed."
+            return
+        }
+        if (statsRunning) { statsStatusView.text = "Stats fetch is already running. Wait or tap Cancel."; return }
+        if (batchRunning) { statsStatusView.text = "Batch analysis is running. Wait for it, then refresh stats."; return }
+        prefs.edit().putString("chesscom_username", username).apply()
+        if (::chessComUserEdit.isInitialized) chessComUserEdit.setText(username)
+        statsCancelled = false
+        statsRunning = true
+        statsProgress.progress = 3
+        statsStatusView.text = "Fetching ratings and profile for $username..."
+        executor.execute {
+            try {
+                val encoded = URLEncoder.encode(username, "UTF-8")
+                val profileRaw = try {
+                    httpGet("https://api.chess.com/pub/player/$encoded")
+                } catch (e: Exception) { if (e.message == "NOT_FOUND") throw e else "" }
+                val statsRaw = httpGet("https://api.chess.com/pub/player/$encoded/stats")
+                handler.post {
+                    prefs.edit()
+                        .putString("stats_profile_json", profileRaw)
+                        .putString("stats_ratings_json", statsRaw)
+                        .putString("stats_user", username)
+                        .putLong("stats_ratings_at", System.currentTimeMillis() / 1000)
+                        .apply()
+                    statsProgress.progress = 10
+                    statsStatusView.text = "Ratings saved. Now fetching ALL archive months from your first game..."
+                    buildStats()
+                }
+                val archivesJson = JSONObject(
+                    httpGet("https://api.chess.com/pub/player/$encoded/games/archives"))
+                val archives = archivesJson.optJSONArray("archives")
+                val months = if (archives == null) emptyList()
+                    else (0 until archives.length()).map { archives.getString(it) }
+                val games = mutableListOf<StatGame>()
+                var skipped = 0
+                for ((mi, monthUrl) in months.withIndex()) {
+                    if (statsCancelled) break
+                    val monthJson = JSONObject(httpGet(monthUrl))
+                    val arr = monthJson.optJSONArray("games")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val g = arr.getJSONObject(i)
+                            val rules = g.optString("rules", "chess")
+                            if (rules.isNotBlank() && rules != "chess") { skipped++; continue }
+                            val white = g.optJSONObject("white")
+                            val black = g.optJSONObject("black")
+                            val whiteName = white?.optString("username", "") ?: ""
+                            val blackName = black?.optString("username", "") ?: ""
+                            val userWhite = whiteName.equals(username, ignoreCase = true)
+                            val userBlack = blackName.equals(username, ignoreCase = true)
+                            if (!userWhite && !userBlack) { skipped++; continue }
+                            val whiteResult = white?.optString("result", "") ?: ""
+                            val blackResult = black?.optString("result", "") ?: ""
+                            val outcome = when {
+                                userWhite && whiteResult == "win" -> "Won"
+                                userBlack && blackResult == "win" -> "Won"
+                                whiteResult == "win" || blackResult == "win" -> "Lost"
+                                else -> "Draw"
+                            }
+                            val (opening, eco) = openingFromPgn(g.optString("pgn", ""))
+                            games.add(StatGame(
+                                endTime = g.optLong("end_time", 0L),
+                                timeClass = g.optString("time_class", ""),
+                                userWhite = userWhite,
+                                outcome = outcome,
+                                userRating = if (userWhite) white?.optInt("rating", 0) ?: 0
+                                    else black?.optInt("rating", 0) ?: 0,
+                                oppRating = if (userWhite) black?.optInt("rating", 0) ?: 0
+                                    else white?.optInt("rating", 0) ?: 0,
+                                opponent = if (userWhite) blackName else whiteName,
+                                opening = opening, eco = eco))
+                        }
+                    }
+                    val doneMonths = mi + 1
+                    handler.post {
+                        statsProgress.progress = 10 + (doneMonths * 88 / months.size.coerceAtLeast(1))
+                        statsStatusView.text = "Fetching all games: month $doneMonths of ${months.size} " +
+                            "(${games.size} games so far)..."
+                    }
+                }
+                val wasCancelled = statsCancelled
+                games.sortBy { it.endTime }
+                // Cache compactly. Very large accounts: keep every game summary;
+                // each record is tiny (metadata only, no PGN stored).
+                val arr = JSONArray()
+                for (g in games) {
+                    val o = JSONObject()
+                    o.put("t", g.endTime); o.put("c", g.timeClass)
+                    o.put("w", if (g.userWhite) 1 else 0); o.put("o", g.outcome)
+                    o.put("r", g.userRating); o.put("p", g.oppRating)
+                    o.put("n", g.opponent); o.put("g", g.opening); o.put("e", g.eco)
+                    arr.put(o)
+                }
+                handler.post {
+                    statsRunning = false
+                    if (games.isNotEmpty() && !wasCancelled) {
+                        prefs.edit()
+                            .putString("stats_all_games_json", arr.toString())
+                            .putString("stats_all_user", username)
+                            .putLong("stats_all_at", System.currentTimeMillis() / 1000)
+                            .putInt("stats_all_months", months.size)
+                            .apply()
+                    }
+                    statsProgress.progress = if (wasCancelled) statsProgress.progress else 100
+                    statsStatusView.text = when {
+                        wasCancelled -> "Cancelled. Showing previous cached stats. Tap Refresh to fetch all months again."
+                        games.isEmpty() -> "No finished standard games found for $username yet. Play a game on Chess.com first."
+                        else -> "Done. ${games.size} games from ${months.size} archive months" +
+                            (if (skipped > 0) " ($skipped variant/other games skipped)" else "") +
+                            ". First game: ${fmtDate(games.first().endTime)}."
+                    }
+                    buildStats()
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    statsRunning = false; statsProgress.progress = 0
+                    statsStatusView.text = when (e.message) {
+                        "NOT_FOUND" -> "Chess.com username \"$username\" was not found. Check spelling. Password is never needed."
+                        else -> "Could not fetch stats. Check internet and try again. Cached stats below still work. (${e.message ?: "network error"})"
+                    }
+                    buildStats()
+                }
+            }
+        }
+    }
+
+    private fun addChartCard(parent: LinearLayout, title: String, body: String, chart: View, heightDp: Int) {
+        val c = cardBox()
+        c.addView(label(title, 17f, Color.parseColor("#C6FF00"), true))
+        if (body.isNotEmpty()) {
+            val b = label(body, 14f, Color.parseColor("#E8F0FF"))
+            b.setLineSpacing(0f, 1.2f); b.setPadding(0, dp(6), 0, dp(6)); c.addView(b)
+        }
+        chart.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp))
+        c.addView(chart)
+        parent.addView(c)
+    }
+
+    private fun wld(games: List<StatGame>): Triple<Int, Int, Int> = Triple(
+        games.count { it.outcome == "Won" },
+        games.count { it.outcome == "Lost" },
+        games.count { it.outcome == "Draw" })
+
+    private fun buildStats() {
+        if (!::statsLayout.isInitialized) return
+        statsLayout.removeAllViews()
+        val savedUser = prefs.getString("chesscom_username", "") ?: ""
+        if (::statsUserEdit.isInitialized && statsUserEdit.text.toString().isBlank() && savedUser.isNotBlank()) {
+            statsUserEdit.setText(savedUser)
+        }
+        val username = (prefs.getString("stats_user", "") ?: "").ifBlank { savedUser }
+        val ratings = if ((prefs.getString("stats_user", "") ?: "") == username)
+            parseRatingStats(prefs.getString("stats_ratings_json", "") ?: "") else emptyList()
+        val allGames = if ((prefs.getString("stats_all_user", "") ?: "") == username)
+            parseStatGames(prefs.getString("stats_all_games_json", "") ?: "") else emptyList()
+        val analysed = if ((prefs.getString("stats_analysed_user", "") ?: "") == username)
+            parseAnalysedStats(prefs.getString("stats_analysed_json", "") ?: "") else emptyList()
+
+        if (username.isBlank()) {
+            addCard(statsLayout, "📊 Your All-Time Stats",
+                "Type your Chess.com username above and tap Refresh All-Time Stats.\n" +
+                    "You will see rating cards, all-time record, rating trend, colour split, openings, " +
+                    "time-class breakdown, streaks, best win, worst loss and clear improvement insights.\n" +
+                    "Password is NEVER needed.")
+            return
+        }
+        // Profile header
+        var profileLine = "Username: $username"
+        try {
+            val prof = JSONObject(prefs.getString("stats_profile_json", "") ?: "{}")
+            val name = prof.optString("name", "")
+            val joined = prof.optLong("joined", 0L)
+            val country = prof.optString("country", "").substringAfterLast("/")
+            if (name.isNotBlank()) profileLine += "\nName: $name"
+            if (joined > 0) profileLine += "\nJoined Chess.com: " + fmtDate(joined)
+            if (country.isNotBlank()) profileLine += "   Country: $country"
+        } catch (e: Exception) { /* profile is optional */ }
+        if (allGames.isNotEmpty()) {
+            val (w, l, d) = wld(allGames)
+            profileLine += "\nALL-TIME: ${allGames.size} games since ${fmtDate(allGames.first().endTime)}" +
+                "\nWins $w   Losses $l   Draws $d   Score ${scorePct(w, l, d)}%   Win rate ${pct(w, allGames.size)}%"
+            val fetchedAt = prefs.getLong("stats_all_at", 0L)
+            if (fetchedAt > 0) profileLine += "\nCached: " + fmtDate(fetchedAt) +
+                " from " + prefs.getInt("stats_all_months", 0) + " archive months. Refresh for newest games."
+        } else {
+            profileLine += "\nTap Refresh All-Time Stats to fetch every archive month from your first game."
+        }
+        addCard(statsLayout, "♚ $username", profileLine)
+
+        // Rating cards with donut
+        if (ratings.isEmpty()) {
+            addCard(statsLayout, "♜ Ratings",
+                "No rating data cached yet. Tap Refresh All-Time Stats (internet needed once, then cached).")
+        } else {
+            for (r in ratings) {
+                val total = r.wins + r.losses + r.draws
+                val body = if (total == 0 && r.current == 0) "No rated games yet. Play one game in this format."
+                    else "Current rating: ${r.current}    Best: ${r.best}\n" +
+                        "Wins ${r.wins}   Losses ${r.losses}   Draws ${r.draws}   Games $total\n" +
+                        "Win rate ${pct(r.wins, total)}%   Score ${scorePct(r.wins, r.losses, r.draws)}%   " +
+                        "Green = wins, Red = losses, Grey = draws"
+                addChartCard(statsLayout, r.icon + " " + r.label + "  " + r.current, body,
+                    DonutView(this, r.wins, r.losses, r.draws), 120)
+            }
+            // Tactics + Puzzle Rush
+            try {
+                val root = JSONObject(prefs.getString("stats_ratings_json", "") ?: "{}")
+                val tactics = root.optJSONObject("tactics")
+                val rush = root.optJSONObject("puzzle_rush")
+                val tHigh = tactics?.optJSONObject("highest")?.optInt("rating", 0) ?: 0
+                val tLow = tactics?.optJSONObject("lowest")?.optInt("rating", 0) ?: 0
+                val rushBest = rush?.optJSONObject("best")
+                val rushScore = rushBest?.optInt("score", 0) ?: 0
+                val rushAttempts = rushBest?.optInt("total_attempts", 0) ?: 0
+                if (tHigh > 0 || rushScore > 0) {
+                    addCard(statsLayout, "🧩 Tactics & Puzzle Rush",
+                        (if (tHigh > 0) "Tactics rating best: $tHigh" +
+                            (if (tLow > 0) "   (lowest $tLow)" else "") + "\n" else "") +
+                            (if (rushScore > 0) "Puzzle Rush best score: $rushScore" +
+                                (if (rushAttempts > 0) " in $rushAttempts attempts" else "") else ""))
+                }
+            } catch (e: Exception) { /* optional */ }
+        }
+
+        if (allGames.isEmpty()) {
+            addCard(statsLayout, "📈 All-Time Trends",
+                "After Refresh, this page shows rating trend from your first game, colour split, " +
+                    "openings, time classes, streaks, best win and worst loss — from ALL games, not just recent ones.",
+                "Refresh All-Time Stats") { fetchAllStats(username) }
+        } else {
+            // Rating trend: most-played time class, chronological
+            val byClass = allGames.groupBy { it.timeClass.ifBlank { "other" } }
+            val mainClass = byClass.entries.maxByOrNull { it.value.size }?.key ?: "rapid"
+            val trendGames = (byClass[mainClass] ?: emptyList()).filter { it.userRating > 0 }
+            if (trendGames.size >= 2) {
+                val firstR = trendGames.first().userRating
+                val lastR = trendGames.last().userRating
+                val peak = trendGames.maxOf { it.userRating }
+                val change = lastR - firstR
+                addChartCard(statsLayout,
+                    "📈 Rating Trend: " + mainClass.replaceFirstChar { it.uppercase() },
+                    "First recorded: $firstR (${fmtDate(trendGames.first().endTime)})   Latest: $lastR   Peak: $peak\n" +
+                        "Change: " + (if (change >= 0) "+$change" else "$change") +
+                        " over ${trendGames.size} $mainClass games. Oldest left, newest right.",
+                    TrendView(this, trendGames.map { it.userRating.toFloat() }, "#C6FF00", 0), 150)
+            }
+            // Last 40 vs previous 40 score
+            if (allGames.size >= 20) {
+                val recent = allGames.takeLast(40)
+                val before = allGames.dropLast(recent.size).takeLast(40)
+                fun sc(gs: List<StatGame>): Int { val (w, l, d) = wld(gs); return scorePct(w, l, d) }
+                val body = "Latest ${recent.size} games score: ${sc(recent)}%" +
+                    (if (before.isNotEmpty()) "\nPrevious ${before.size} games score: ${sc(before)}%" +
+                        "\nChange: " + (sc(recent) - sc(before)) + " points" else "")
+                addCard(statsLayout, "▲ Recent Form (All Games)", body)
+            }
+            // Colour split
+            val whiteGames = allGames.filter { it.userWhite }
+            val blackGames = allGames.filter { !it.userWhite }
+            fun colourLine(name: String, gs: List<StatGame>): String {
+                val (w, l, d) = wld(gs)
+                return "$name: ${gs.size} games   W $w  L $l  D $d   Score ${scorePct(w, l, d)}%"
+            }
+            val (ww, wl, wd) = wld(whiteGames); val (bw, bl, bd) = wld(blackGames)
+            addChartCard(statsLayout, "◐ Wins By Colour",
+                colourLine("As White", whiteGames) + "\n" + colourLine("As Black", blackGames) +
+                    "\nBars show score % (win = 100, draw = 50).",
+                BarsView(this, listOf(
+                    "White" to scorePct(ww, wl, wd).toFloat(),
+                    "Black" to scorePct(bw, bl, bd).toFloat()), "#00E5FF", "%"), 130)
+            // Openings
+            val byOpening = allGames.groupBy { it.opening }
+                .entries.filter { it.value.size >= 2 }
+                .sortedWith(compareBy<Map.Entry<String, List<StatGame>>> {
+                    val (w, l, d) = wld(it.value); scorePct(w, l, d)
+                }.thenByDescending { it.value.size })
+            if (byOpening.isNotEmpty()) {
+                val lines = byOpening.take(10).joinToString("\n") { (name, gs) ->
+                    val (w, l, d) = wld(gs)
+                    val eco = gs.firstOrNull { it.eco.isNotBlank() }?.eco ?: ""
+                    (if (eco.isNotBlank()) "$eco " else "") + name.take(44) +
+                        "\n   ${gs.size} games  W $w L $l D $d  Score ${scorePct(w, l, d)}%"
+                }
+                addCard(statsLayout, "♝ Openings: Weakest First (All Games)",
+                    lines + "\n\nFix the top opening first: learn its main plan in Courses, or switch to a simpler system.")
+                val bestOpening = byOpening.maxByOrNull {
+                    val (w, l, d) = wld(it.value); scorePct(w, l, d) * 100 + it.value.size }
+                if (bestOpening != null) {
+                    val (w, l, d) = wld(bestOpening.value)
+                    addCard(statsLayout, "★ Your Best Opening",
+                        bestOpening.key + "\n${bestOpening.value.size} games  W $w L $l D $d  Score ${scorePct(w, l, d)}%\n" +
+                            "Keep playing this. Deepen it instead of learning many new openings.")
+                }
+            }
+            // Time class breakdown
+            val classLines = byClass.entries.sortedByDescending { it.value.size }.joinToString("\n") { (tc, gs) ->
+                val (w, l, d) = wld(gs)
+                val latest = gs.lastOrNull { it.userRating > 0 }?.userRating ?: 0
+                tc.replaceFirstChar { it.uppercase() } + ": ${gs.size} games  W $w L $l D $d  " +
+                    "Score ${scorePct(w, l, d)}%" + (if (latest > 0) "  Latest rating $latest" else "")
+            }
+            addChartCard(statsLayout, "⏱ Time Class Breakdown", classLines,
+                BarsView(this, byClass.entries.sortedByDescending { it.value.size }.map { (tc, gs) ->
+                    val (w, l, d) = wld(gs)
+                    tc.take(7) to scorePct(w, l, d).toFloat()
+                }, "#8FE388", "%"), 150)
+            // Streaks
+            var longestWin = 0; var curWin = 0; var longestUnbeaten = 0; var curUnbeaten = 0
+            var longestLoss = 0; var curLoss = 0
+            for (g in allGames) {
+                if (g.outcome == "Won") { curWin++; curUnbeaten++; curLoss = 0 }
+                else if (g.outcome == "Draw") { curWin = 0; curUnbeaten++; curLoss = 0 }
+                else { curWin = 0; curUnbeaten = 0; curLoss++ }
+                longestWin = maxOf(longestWin, curWin)
+                longestUnbeaten = maxOf(longestUnbeaten, curUnbeaten)
+                longestLoss = maxOf(longestLoss, curLoss)
+            }
+            val lastOutcome = allGames.last().outcome
+            var currentStreak = 0
+            for (g in allGames.reversed()) {
+                if (g.outcome == lastOutcome) currentStreak++ else break
+            }
+            addCard(statsLayout, "🔥 Streaks (All Games)",
+                "Current streak: $currentStreak x $lastOutcome\n" +
+                    "Longest winning streak: $longestWin\n" +
+                    "Longest unbeaten streak: $longestUnbeaten\n" +
+                    "Longest losing streak: $longestLoss" +
+                    (if (lastOutcome == "Lost" && currentStreak >= 3)
+                        "\nTilt warning: stop, solve puzzles, then play one slow game." else ""))
+            // Best win / worst loss
+            val bestWin = allGames.filter { it.outcome == "Won" && it.oppRating > 0 }
+                .maxByOrNull { it.oppRating }
+            val worstLoss = allGames.filter { it.outcome == "Lost" && it.oppRating > 0 }
+                .minByOrNull { it.oppRating }
+            val bwText = StringBuilder()
+            if (bestWin != null) bwText.append("★ Best win: beat ${bestWin.opponent} (${bestWin.oppRating}) on " +
+                fmtDate(bestWin.endTime) + ", " + bestWin.timeClass + ", " + bestWin.opening +
+                ". Your rating then: ${bestWin.userRating}.")
+            if (worstLoss != null) {
+                if (bwText.isNotEmpty()) bwText.append("\n\n")
+                bwText.append("✖ Worst loss: lost to ${worstLoss.opponent} (${worstLoss.oppRating}) on " +
+                    fmtDate(worstLoss.endTime) + ", " + worstLoss.timeClass + ", " + worstLoss.opening +
+                    ". Your rating then: ${worstLoss.userRating}. Usually one blunder decides these games.")
+            }
+            if (bwText.isNotEmpty()) addCard(statsLayout, "★ Best Win / Worst Loss", bwText.toString())
+        }
+
+        // Engine-analysed latest 100: accuracy, blunders, phase
+        if (analysed.isEmpty()) {
+            addCard(statsLayout, "🎯 Accuracy & Blunders (Engine)",
+                "Run Analyse All Games on the Chess.com page (latest 100 games, about 10-15 minutes). " +
+                    "Then this section shows accuracy trend, blunders per game and weakest phase.",
+                "Analyse Latest 100 Games") { showPage(Page.CHESSCOM) }
+        } else {
+            val avgAcc = analysed.sumOf { it.accuracy } / analysed.size
+            val blPer = analysed.sumOf { it.blunders } * 10 / analysed.size / 10.0
+            val miPer = analysed.sumOf { it.mistakes } * 10 / analysed.size / 10.0
+            addChartCard(statsLayout, "🎯 Accuracy Trend (Latest ${analysed.size} Analysed)",
+                "Average accuracy: $avgAcc%   Blunders/game: $blPer   Mistakes/game: $miPer\n" +
+                    "Oldest analysed game left, newest right.",
+                TrendView(this, analysed.map { it.accuracy.toFloat() }, "#00E5FF", 0), 150)
+            addChartCard(statsLayout, "⚠ Blunders Per Game",
+                "Each bar is one analysed game. Tall bars = blunder games. " +
+                    "Blunder check before every move cuts these first.",
+                BarsView(this, analysed.mapIndexed { i, a -> (i + 1).toString() to a.blunders.toFloat() },
+                    "#FF9100", ""), 140)
+            val phaseLoss = mutableMapOf<String, Int>(); val phaseCount = mutableMapOf<String, Int>()
+            for (a in analysed) {
+                for ((k, v) in a.phaseLoss) phaseLoss[k] = (phaseLoss[k] ?: 0) + v
+                for ((k, v) in a.phaseCount) phaseCount[k] = (phaseCount[k] ?: 0) + v
+            }
+            val phases = listOf("Opening", "Middlegame", "Endgame")
+            val phaseAvg = phases.associateWith {
+                if ((phaseCount[it] ?: 0) == 0) 0 else (phaseLoss[it] ?: 0) / (phaseCount[it] ?: 1) }
+            val weakest = phaseAvg.maxByOrNull { it.value }?.key
+            addChartCard(statsLayout, "◐ Weakness By Phase (Engine)",
+                phases.joinToString("\n") { ph ->
+                    ph + ": avg loss " + (phaseAvg[ph] ?: 0) + "cp/move" +
+                        (if (ph == weakest) "   ← WEAKEST" else "")
+                },
+                BarsView(this, phases.map { it.take(4) to (phaseAvg[it] ?: 0).toFloat() },
+                    "#FFD600", "cp"), 140)
+            // Improvement vs previous batch
+            val prevRaw = prefs.getString("stats_prev_batch", "") ?: ""
+            if (prevRaw.isNotBlank()) {
+                try {
+                    val prev = JSONObject(prevRaw)
+                    val prevAcc = prev.optInt("accuracy", 0)
+                    val prevBl = prev.optInt("blundersPer", 0) / 10.0
+                    val accChange = avgAcc - prevAcc
+                    addCard(statsLayout, "▲ Improvement Vs Previous Batch",
+                        "Accuracy: $prevAcc% → $avgAcc% (" +
+                            (if (accChange >= 0) "+$accChange" else "$accChange") + ")\n" +
+                            "Blunders/game: $prevBl → $blPer\n" +
+                            "Previous batch: ${prev.optInt("games", 0)} games. " +
+                            "Re-run batch analysis after 2 weeks of training and compare again.")
+                } catch (e: Exception) { /* optional */ }
+            } else {
+                addCard(statsLayout, "▲ Improvement Vs Previous Batch",
+                    "This is your first saved batch. Train 2 weeks, re-run Analyse All Games, " +
+                        "and this card will show accuracy and blunders change.")
+            }
+        }
+
+        // Insights: better than Chess.com stats
+        val insights = mutableListOf<String>()
+        val rated = ratings.filter { it.current > 0 && (it.wins + it.losses + it.draws) > 0 }
+        if (rated.size >= 2) {
+            val strong = rated.maxByOrNull { it.current }!!
+            val weak = rated.minByOrNull { it.current }!!
+            if (strong.label != weak.label) {
+                insights.add("• ${strong.label} is your strongest format (${strong.current}). " +
+                    "${weak.label} is ${strong.current - weak.current} points lower (${weak.current}) — " +
+                    "time pressure is costing you. Play slower games and drill tactics daily.")
+            }
+        }
+        if (allGames.isNotEmpty()) {
+            val whiteGames = allGames.filter { it.userWhite }
+            val blackGames = allGames.filter { !it.userWhite }
+            val (ww, wl, wd) = wld(whiteGames); val (bw, bl, bd) = wld(blackGames)
+            val wScore = scorePct(ww, wl, wd); val bScore = scorePct(bw, bl, bd)
+            if (whiteGames.size >= 10 && blackGames.size >= 10 && abs(wScore - bScore) >= 10) {
+                insights.add(if (wScore > bScore)
+                    "• You score $wScore% as White but only $bScore% as Black. Learn ONE solid Black defence and stick to it."
+                    else "• You score $bScore% as Black but only $wScore% as White. Learn ONE White opening system deeply.")
+            }
+            val weakOpening = allGames.groupBy { it.opening }.entries
+                .filter { it.value.size >= 3 }
+                .minByOrNull { val (w, l, d) = wld(it.value); scorePct(w, l, d) }
+            if (weakOpening != null) {
+                val (w, l, d) = wld(weakOpening.value)
+                if (scorePct(w, l, d) < 40) insights.add(
+                    "• Opening leak: ${weakOpening.key} scores only ${scorePct(w, l, d)}% in ${weakOpening.value.size} games. " +
+                        "Study its main plan or stop playing into it.")
+            }
+            val drawRate = pct(allGames.count { it.outcome == "Draw" }, allGames.size)
+            if (allGames.size >= 30 && drawRate < 5) insights.add(
+                "• Draw rate is only $drawRate%. In equal endgames, trade into a draw instead of pushing and losing.")
+        }
+        if (analysed.size >= 10) {
+            val half = analysed.size / 2
+            val firstAcc = analysed.take(half).sumOf { it.accuracy } / half.coerceAtLeast(1)
+            val lastAcc = analysed.takeLast(half).sumOf { it.accuracy } / half.coerceAtLeast(1)
+            if (abs(lastAcc - firstAcc) >= 3) insights.add(if (lastAcc > firstAcc)
+                "• Accuracy is rising: $firstAcc% → $lastAcc% across analysed games. Keep the same training."
+                else "• Accuracy is falling: $firstAcc% → $lastAcc%. Slow down, blunder-check every move, play fewer faster games.")
+            val blPer = analysed.sumOf { it.blunders }.toDouble() / analysed.size
+            if (blPer >= 1.5) insights.add(
+                "• Blunders are your #1 leak (${(blPer * 10).toInt() / 10.0}/game). Checks-captures-threats scan before every move.")
+            else if (blPer <= 0.5) insights.add(
+                "• Blunder control is good (${(blPer * 10).toInt() / 10.0}/game). Next gain: opening depth and endgame technique.")
+        }
+        if (insights.isEmpty()) insights.add(
+            "• Refresh all-time stats and run the latest-100 batch analysis. Insights will appear here with exact fixes.")
+        addCard(statsLayout, "💡 Zen Insights (What To Fix First)",
+            insights.joinToString("\n\n"),
+            "Train Mistake Puzzles") { showPage(Page.PUZZLES) }
+        addCard(statsLayout, "♚ Engine Batch Analysis",
+            "Stats above use ALL games metadata. Deep engine review (accuracy, blunders, common mistakes, PDF) " +
+                "runs on your latest 100 games, about 10-15 minutes, with progress and cancel.",
+            "Analyse Latest 100 Games") { showPage(Page.CHESSCOM) }
     }
 
 
@@ -2807,6 +3478,136 @@ class MainActivity : Activity() {
 
 
     // ---------- Custom views ----------
+
+
+    inner class DonutView(context: Context, private val wins: Int, private val losses: Int, private val draws: Int) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val total = (wins + losses + draws).coerceAtLeast(1)
+            val size = minOf(width, height).toFloat() - dp(12)
+            val left = (width - size) / 2f; val top = (height - size) / 2f
+            val rect = RectF(left, top, left + size, top + size)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = size * 0.20f
+            paint.color = Color.parseColor("#22365A")
+            canvas.drawArc(rect, 0f, 360f, false, paint)
+            var start = -90f
+            val parts = listOf(
+                wins to "#00C853", losses to "#E53935", draws to "#7E8DB0")
+            for ((value, color) in parts) {
+                if (value <= 0) continue
+                val sweep = value * 360f / total
+                paint.color = Color.parseColor(color)
+                canvas.drawArc(rect, start, sweep, false, paint)
+                start += sweep
+            }
+            paint.style = Paint.Style.FILL
+            paint.textAlign = Paint.Align.CENTER
+            paint.typeface = Typeface.DEFAULT_BOLD
+            paint.textSize = size * 0.20f
+            paint.color = Color.WHITE
+            val winPct = if (wins + losses + draws == 0) 0 else wins * 100 / total
+            canvas.drawText("$winPct%", width / 2f, height / 2f, paint)
+            paint.textSize = size * 0.11f
+            paint.color = Color.parseColor("#8FE388")
+            canvas.drawText("wins", width / 2f, height / 2f + size * 0.17f, paint)
+            paint.textAlign = Paint.Align.LEFT
+        }
+    }
+
+    inner class TrendView(
+        context: Context, private val values: List<Float>,
+        private val colorHex: String, private val decimals: Int
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (values.isEmpty()) return
+            val padL = dp(44).toFloat(); val padR = dp(14).toFloat()
+            val padT = dp(16).toFloat(); val padB = dp(24).toFloat()
+            val w = width - padL - padR; val h = height - padT - padB
+            var minV = values.min(); var maxV = values.max()
+            if (maxV - minV < 1f) { maxV += 1f; minV -= 1f }
+            val range = maxV - minV
+            minV -= range * 0.08f; maxV += range * 0.08f
+            fun x(i: Int): Float = padL + if (values.size == 1) w / 2f else w * i / (values.size - 1)
+            fun y(v: Float): Float = padT + h * (1f - (v - minV) / (maxV - minV))
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.5f
+            paint.color = Color.parseColor("#2E4A6B")
+            for (g in 0..3) {
+                val gy = padT + h * g / 3f
+                canvas.drawLine(padL, gy, padL + w, gy, paint)
+            }
+            paint.style = Paint.Style.FILL
+            paint.textSize = dp(11).toFloat(); paint.typeface = Typeface.DEFAULT
+            paint.color = Color.parseColor("#8FE388"); paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(fmt(maxV), padL - dp(5), padT + dp(4), paint)
+            canvas.drawText(fmt(minV), padL - dp(5), padT + h, paint)
+            paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("oldest", padL, height - dp(6).toFloat(), paint)
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText("newest", padL + w, height - dp(6).toFloat(), paint)
+            paint.textAlign = Paint.Align.LEFT
+            // Area + line
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = dp(3).toFloat(); paint.strokeCap = Paint.Cap.ROUND
+            paint.color = Color.parseColor(colorHex)
+            for (i in 1 until values.size) {
+                canvas.drawLine(x(i - 1), y(values[i - 1]), x(i), y(values[i]), paint)
+            }
+            paint.style = Paint.Style.FILL
+            val step = maxOf(1, values.size / 40)
+            for (i in values.indices step step) {
+                canvas.drawCircle(x(i), y(values[i]), dp(3).toFloat(), paint)
+            }
+            canvas.drawCircle(x(values.size - 1), y(values.last()), dp(5).toFloat(), paint)
+            paint.color = Color.WHITE; paint.typeface = Typeface.DEFAULT_BOLD
+            paint.textSize = dp(13).toFloat(); paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(fmt(values.last()), padL + w, padT - dp(2), paint)
+            paint.textAlign = Paint.Align.LEFT
+        }
+        private fun fmt(v: Float): String =
+            if (decimals == 0) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
+    }
+
+    inner class BarsView(
+        context: Context, private val items: List<Pair<String, Float>>,
+        private val colorHex: String, private val suffix: String
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (items.isEmpty()) return
+            val padL = dp(10).toFloat(); val padR = dp(10).toFloat()
+            val padT = dp(22).toFloat(); val padB = dp(26).toFloat()
+            val w = width - padL - padR; val h = height - padT - padB
+            val maxV = maxOf(items.maxOf { it.second }, 1f)
+            val slot = w / items.size
+            val barW = (slot * 0.62f).coerceAtLeast(2f)
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.5f
+            paint.color = Color.parseColor("#2E4A6B")
+            canvas.drawLine(padL, padT + h, padL + w, padT + h, paint)
+            val labelEvery = maxOf(1, items.size / 10)
+            for ((i, item) in items.withIndex()) {
+                val bh = h * item.second / maxV
+                val x = padL + slot * i + (slot - barW) / 2f
+                paint.style = Paint.Style.FILL
+                paint.color = Color.parseColor(colorHex)
+                canvas.drawRoundRect(RectF(x, padT + h - bh, x + barW, padT + h), dp(4).toFloat(), dp(4).toFloat(), paint)
+                if (items.size <= 12 || i % labelEvery == 0 || i == items.size - 1) {
+                    paint.color = Color.WHITE; paint.typeface = Typeface.DEFAULT_BOLD
+                    paint.textSize = dp(11).toFloat(); paint.textAlign = Paint.Align.CENTER
+                    val vText = if (item.second % 1f == 0f) item.second.toInt().toString() + suffix
+                        else String.format(Locale.US, "%.1f", item.second) + suffix
+                    canvas.drawText(vText, x + barW / 2f, padT + h - bh - dp(5), paint)
+                    paint.color = Color.parseColor("#8FE388"); paint.typeface = Typeface.DEFAULT
+                    canvas.drawText(item.first.take(8), x + barW / 2f, height - dp(7).toFloat(), paint)
+                    paint.textAlign = Paint.Align.LEFT
+                }
+            }
+        }
+    }
 
     inner class EvalBarView(context: Context) : View(context) {
         var evalCp: Int = 0

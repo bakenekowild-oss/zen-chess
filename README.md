@@ -97,3 +97,22 @@ git push
 - Next puzzles are prioritized: most frequent mistake type first, then biggest loss.
 - Grandmaster course PDF regenerated clearer: contents, 8 chapters, all 38
   lessons with full explanations (32 pages).
+
+## v5: All-time Stats page + 100-game batch analysis
+- New Stats page (top navigation): enter Chess.com username once, tap
+  Refresh All-Time Stats. Fetches profile + ratings
+  (api.chess.com/pub/player/{username} and /stats) and EVERY archive month
+  from your first game (metadata only: result, ratings, time class, opening
+  from PGN ECO/ECOUrl headers; no PGN stored). Progress per month, Cancel,
+  results cached on phone.
+- Rating cards Rapid/Blitz/Bullet/Daily: current, best, W/L/D, win% donut.
+  Tactics and Puzzle Rush best. All-time total games, first game date, score.
+- Charts (Canvas): rating trend for most-played format from first game,
+  recent-40 vs previous-40 form, wins by colour, openings weakest-first,
+  time-class breakdown, streaks, best win, worst loss.
+- Engine batch analysis now latest 100 games (about 10-15 minutes, progress,
+  Cancel = partial report). Accuracy trend, blunders per game, weakest phase
+  and improvement vs previous batch appear on Stats after a batch run.
+- Zen Insights: strongest/weakest format, colour leak, opening leak,
+  accuracy direction, blunder rate - exact fixes, better than Chess.com stats.
+- versionCode 7 / versionName 5.0. Install over v4.2, do not uninstall.
