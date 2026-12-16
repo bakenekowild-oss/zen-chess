@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Knight silhouette -->
+    <path
+        android:fillColor="#C6FF00"
+        android:pathData="M34,84 L74,84 L74,74 L62,74 L62,58 L74,44 L66,30 L54,36 L50,26 L42,32 L44,44 L34,58 Z" />
+    <path
+        android:fillColor="#05070D"
+        android:pathData="M58,40 a3.5,3.5 0 1,0 0.1,0" />
+</vector>
