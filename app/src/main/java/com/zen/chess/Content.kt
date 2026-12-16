@@ -291,3 +291,175 @@ object Content {
         ), "A practical training system: a daily routine, puzzles built from your own mistakes, a 90-day plan in three blocks, and an honest rating ladder. Grandmaster level takes years of daily work, but this path tells you exactly what to train each week so no practice time is wasted.")
     )
 }
+
+// ---------- Techniques / Knowledge (grandmaster course chapters, in-app readable pages) ----------
+
+data class KnowledgeChapter(
+    val icon: String,
+    val title: String,
+    val subtitle: String,
+    val body: String,
+    val courseIndex: Int
+)
+
+object Knowledge {
+    val chapters = listOf(
+        KnowledgeChapter("♚", "Grandmaster Mindset", "How strong players think before every move", """
+THE 4 QUESTIONS
+Before every move, a grandmaster asks:
+1. What did my opponent's last move change?
+2. What checks, captures and threats exist for both sides?
+3. What are my 2-3 candidate moves?
+4. After my move, what is my opponent's best reply?
+
+BLUNDER CHECK (10 seconds, every move)
+• What is attacked? What is undefended?
+• Can my opponent give check, capture something, or create a threat?
+• Is the piece I am moving going to a safe square?
+
+CANDIDATE MOVES
+Do not calculate everything. List checks first, then captures, then threats.
+Pick the 2-3 most promising and calculate each to a quiet position.
+Play the best candidate, not the first move you saw.
+
+HONEST TRUTH
+Grandmaster level (2500 FIDE + norms) takes years of daily work.
+No app guarantees it. But this thinking system is exactly how strong
+players avoid blunders and find winning moves at every level.
+""".trim(), 4),
+        KnowledgeChapter("♞", "Openings Made Simple", "Italian, Sicilian, London, Queen's Gambit, King's Indian", """
+THE 4 OPENING RULES
+1. Control the centre with pawns (e4/d4).
+2. Develop knights and bishops before the queen.
+3. Castle early. King safety first.
+4. Connect the rooks. Then start your plan.
+
+FAMOUS OPENINGS IN THIS APP
+• Italian Game (1.e4 e5 2.Nf3 Nc6 3.Bc4): bishop aims at f7, the weakest square. Plan c3 + d4.
+• Sicilian Defense (1.e4 c5): Black fights for d4 without mirroring. Sharp, unbalanced games.
+• London System (1.d4, Bf4 before e3): same solid structure every game. Perfect for students.
+• Queen's Gambit (1.d4 d5 2.c4): offer a wing pawn to win the centre. Not a real sacrifice.
+• King's Indian: Black lets White build a centre, then attacks it with e5/c5 and f5.
+
+COMMON OPENING MISTAKES
+• Moving the same piece again and again while others sleep.
+• Bringing the queen out early and getting chased.
+• Pushing rook pawns (a4/h4) with no reason.
+• Forgetting to castle because "the centre looks safe".
+""".trim(), 0),
+        KnowledgeChapter("♝", "Tactics: The 5 Patterns", "Fork, pin, skewer, discovered attack, smothered mate", """
+TACTICS WIN MATERIAL. LOOK IN THIS ORDER: CHECKS, CAPTURES, THREATS.
+
+1. FORK - one piece attacks two targets. Knights fork best because they jump.
+   Royal fork = check the king + attack queen/rook together. King must move, piece falls.
+2. PIN - a piece cannot move because something bigger is behind it.
+   Absolute pin: king behind, piece cannot move at all. Attack it again and win it.
+3. SKEWER - reverse pin. Valuable piece in front must move, piece behind is captured.
+   Back-rank checks are skewers when the king has no flight square.
+4. DISCOVERED ATTACK - move one piece, unleash the piece behind it.
+   Two threats at once. Discovered check is the most forcing move in chess.
+5. SMOTHERED MATE - knight mates a king surrounded by its own pieces.
+   Classic: Qg8+ Rxg8, Nf7#. Looks impossible until you see it once.
+
+DEFENCE
+Before your move, check if YOUR king and queen stand on fork squares,
+if your queen stands in front of your king (pin), and if your back rank is weak.
+Give your king luft (h6/g6) to escape back-rank mates.
+""".trim(), 1),
+        KnowledgeChapter("♜", "Strategy: Quiet Positions", "Prophylaxis, pawn breaks, weak squares, piece activity", """
+When there is no tactic, strategy decides. Four tools:
+
+1. PROPHYLAXIS - ask what your opponent wants, stop it first.
+   A move that stops their plan AND improves your position is gold.
+2. PAWN BREAK - challenge the enemy pawn chain to open lines.
+   Prepare with pieces first, then push. Use the open line immediately.
+3. WEAK SQUARE / OUTPOST - a square no enemy pawn can attack.
+   Plant a knight there. It cannot be chased by pawns and dominates.
+4. PIECE ACTIVITY - rooks on open files, bishops on open diagonals,
+   knights on outposts. Improve your WORST piece before attacking.
+
+THE SQUEEZE (Carlsen method)
+Improve worst piece. Restrict counterplay. Repeat. No risk.
+Opponents crack because every move is a problem.
+""".trim(), 2),
+        KnowledgeChapter("♟", "Endgames You Must Know", "Lucena, Philidor, opposition, queen mate, active rook", """
+ENDGAMES REWARD TECHNIQUE, NOT HOPE.
+
+LUCENA (win rook + pawn vs rook)
+Pawn on 7th, king in front, rook builds a BRIDGE on the 4th rank.
+King steps out, rook blocks the checks, pawn promotes.
+
+PHILIDOR (draw rook vs rook + pawn)
+Defending rook stays on the 6TH RANK as a wall. Wait.
+When the pawn reaches the 6th, drop behind and check forever.
+
+OPPOSITION (king + pawn endings)
+Kings face each other, one square between: side NOT to move wins ground.
+King first, pawn second. Never rush the pawn alone.
+
+QUEEN MATE
+Queen cuts off escape squares like a fence. Bring your king close.
+Push enemy king to the edge, mate protected. Beware stalemate.
+
+ACTIVE ROOK
+Rooks behind passed pawns. Check the king to gain time.
+Active rook beats passive rook, even a pawn down sometimes.
+""".trim(), 3),
+        KnowledgeChapter("♛", "Famous Players, Famous Weapons", "Morphy, Fischer, Kasparov, Carlsen, Tal, Capablanca", """
+• MORPHY - development + open lines + sacrifice. Opera Game: Qb8+!! Nxb8 Rd8#.
+  Attack only after every piece is developed.
+• FISCHER - precision. Weak squares punished, endgames exact, no wasted moves.
+• KASPAROV - dynamic initiative. Central break the moment pieces are ready.
+  Activity can be worth a pawn.
+• CARLSEN - the squeeze. Improve, restrict, repeat, convert the mistake.
+• TAL - calculated sacrifices. Bxf7+ only after checking EVERY king move.
+  Sacrifice is calculation, not magic.
+• CAPABLANCA - simplicity. Clear moves, trade into winning endgames,
+  active king, no weaknesses.
+
+STUDY METHOD
+Play the famous position in the lesson. Find their move yourself.
+Then read why it worked. One pattern from each champion.
+""".trim(), 6),
+        KnowledgeChapter("♔", "Daily Training System", "60-90 minute routine and the 90-day plan", """
+DAILY ROUTINE (60-90 MINUTES)
+• 20 min tactics puzzles. Name the pattern out loud.
+• 1 serious game vs AI. Then FULL review in this app.
+• 15 min endgame technique: Lucena, Philidor, opposition.
+• 10 min your opening lines as White and Black.
+• Note every mistake type. Train the weakest type tomorrow.
+
+90-DAY PLAN
+Weeks 1-4: blunder check every move, back-rank/fork/pin patterns,
+one opening as White, one defence as Black.
+Weeks 5-8: candidate moves, deeper calculation, rook endgames,
+review every loss.
+Weeks 9-12: famous player patterns, squeeze technique,
+long games vs Expert AI, mistake count must fall.
+
+HONEST MILESTONES
+800 stop hanging pieces. 1200 tactics patterns. 1600 calculation + endgames.
+2000 deep preparation. 2200+ master level. GM = 2500 + norms, years of work.
+Measure progress by accuracy and mistake count, not only rating.
+""".trim(), 7),
+        KnowledgeChapter("♙", "Learn From Your Mistakes", "Common mistakes, batch analysis, improvement plan", """
+YOUR MISTAKES ARE YOUR BEST TEACHER.
+
+COMMON MISTAKE TYPES THIS APP TRACKS
+• Hanging piece - material left undefended. Fix: blunder check.
+• Missed tactic - fork/pin/skewer was available. Fix: checks-captures-threats scan.
+• Opening principle - slow development, king in centre. Fix: develop, castle, connect.
+• Endgame technique - passive king/rook. Fix: Lucena, Philidor, opposition drills.
+• Positional / calculation - wrong plan or shallow calculation. Fix: candidate moves.
+
+HOW TO USE CHESS.COM BATCH ANALYSIS
+1. Enter username once. App analyses ALL your latest games automatically.
+2. Read common mistakes: the type that repeats most is your real weakness.
+3. Check weakest phase: opening, middlegame or endgame.
+4. Follow the improvement plan: linked lessons + your mistake puzzles.
+5. Re-analyse after 2 weeks. The common mistake must fall.
+
+RULE: train the weakest type most, not random puzzles.
+""".trim(), 7)
+    )
+}

@@ -14,6 +14,14 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.graphics.pdf.PdfDocument
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,8 +29,12 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -39,6 +51,8 @@ class MainActivity : Activity() {
 
     private enum class Mode { PLAY, PUZZLE, LESSON, ANALYSIS }
     private enum class Tab { PLAY, REVIEW, PUZZLES, COURSES }
+    // v4: separate clear pages. Board is shown only on pages that need it.
+    private enum class Page { HOME, PLAY, LEARN, LESSON, TECHNIQUES, PUZZLES, REVIEW, CHESSCOM, PROFILE }
 
     private val prefs by lazy { getSharedPreferences("zen_chess", Context.MODE_PRIVATE) }
     private val executor = Executors.newSingleThreadExecutor()
@@ -87,6 +101,10 @@ class MainActivity : Activity() {
 
     private var mode: Mode = Mode.PLAY
     private var tab: Tab = Tab.PLAY
+    private var page: Page = Page.HOME
+    @Volatile private var batchCancelled: Boolean = false
+    private var batchRunning: Boolean = false
+    private var lastReportText: String = ""
 
     // Puzzle / lesson
     private var currentPuzzle: Puzzle? = null
@@ -113,6 +131,24 @@ class MainActivity : Activity() {
     private lateinit var puzzlePanel: LinearLayout
     private lateinit var coursesPanel: LinearLayout
     private lateinit var scrollView: ScrollView
+    private lateinit var boardSection: LinearLayout
+    private lateinit var controlsSection: LinearLayout
+    private lateinit var pageTitleView: TextView
+    private lateinit var pageHelpView: TextView
+    private lateinit var homePanel: LinearLayout
+    private lateinit var homeLayout: LinearLayout
+    private lateinit var lessonPanel: LinearLayout
+    private lateinit var lessonLayout: LinearLayout
+    private lateinit var techniquesPanel: LinearLayout
+    private lateinit var techniquesLayout: LinearLayout
+    private lateinit var chessComPanel: LinearLayout
+    private lateinit var chessComLayout: LinearLayout
+    private lateinit var chessComUserEdit: EditText
+    private lateinit var batchProgress: ProgressBar
+    private lateinit var batchStatusView: TextView
+    private lateinit var profilePanel: LinearLayout
+    private lateinit var profileLayout: LinearLayout
+    private val navButtons = mutableMapOf<Page, Button>()
     private lateinit var modeButton: Button
     private lateinit var levelButton: Button
     private lateinit var colorButton: Button
@@ -190,28 +226,55 @@ class MainActivity : Activity() {
         val title = label("ZEN CHESS", 26f, Color.WHITE, true)
         title.letterSpacing = 0.12f
         header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sub = label("Play - Review - Puzzles - Courses", 11f, Color.parseColor("#8FE388"))
+        val sub = label("♞ Learn • Play • Improve", 11f, Color.parseColor("#8FE388"))
         header.addView(sub)
         root.addView(header)
 
+        // v4 top navigation: one clear page at a time.
+        val navRow = LinearLayout(this)
+        navRow.orientation = LinearLayout.HORIZONTAL
+        navRow.setPadding(0, dp(10), 0, dp(4))
+        val navItems = listOf(
+            Page.HOME to "⌂ Home", Page.PLAY to "♞ Play", Page.LEARN to "♝ Learn",
+            Page.PUZZLES to "♟ Puzzles", Page.REVIEW to "★ Review",
+            Page.CHESSCOM to "♚ Chess.com", Page.PROFILE to "♔ Profile"
+        )
+        for ((pg, text) in navItems) {
+            val b = actionButton(text) { showPage(pg) }
+            b.textSize = 11f
+            b.setPadding(dp(2), dp(8), dp(2), dp(8))
+            navButtons[pg] = b
+            navRow.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        root.addView(navRow)
+
+        pageTitleView = label("", 21f, Color.parseColor("#C6FF00"), true)
+        pageTitleView.setPadding(0, dp(6), 0, 0)
+        root.addView(pageTitleView)
+        pageHelpView = label("", 13f, Color.parseColor("#8FE388"))
+        pageHelpView.setPadding(0, dp(2), 0, dp(8))
+        root.addView(pageHelpView)
+
+        boardSection = LinearLayout(this)
+        boardSection.orientation = LinearLayout.VERTICAL
         turnView = label("", 15f, Color.parseColor("#C6FF00"), true)
         turnView.setPadding(0, dp(6), 0, dp(2))
-        root.addView(turnView)
+        boardSection.addView(turnView)
 
         statusView = label("", 13f, Color.parseColor("#B9C7E6"))
-        root.addView(statusView)
+        boardSection.addView(statusView)
 
         evalBar = EvalBarView(this)
         val evalParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14))
         evalParams.topMargin = dp(8)
         evalParams.bottomMargin = dp(8)
-        root.addView(evalBar, evalParams)
+        boardSection.addView(evalBar, evalParams)
 
         boardView = BoardView(this)
         val screenW = resources.displayMetrics.widthPixels
         val boardSize = screenW - dp(24)
         boardView.layoutParams = LinearLayout.LayoutParams(boardSize, boardSize)
-        root.addView(boardView)
+        boardSection.addView(boardView)
 
         // Review replay controls, directly under the board
         replayRow = LinearLayout(this)
@@ -226,8 +289,11 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
         replayRow.addView(actionButton("Exit Replay") { exitReviewReplay() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
-        root.addView(replayRow)
+        boardSection.addView(replayRow)
+        root.addView(boardSection)
 
+        controlsSection = LinearLayout(this)
+        controlsSection.orientation = LinearLayout.VERTICAL
         // Controls row 1
         val row1 = LinearLayout(this)
         row1.orientation = LinearLayout.HORIZONTAL
@@ -238,7 +304,7 @@ class MainActivity : Activity() {
         row1.addView(modeButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         row1.addView(levelButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
         row1.addView(colorButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(row1)
+        controlsSection.addView(row1)
 
         // Controls row 2
         val row2 = LinearLayout(this)
@@ -256,21 +322,10 @@ class MainActivity : Activity() {
             whiteBottom = !whiteBottom
             boardView.invalidate()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(row2)
+        controlsSection.addView(row2)
+        root.addView(controlsSection)
 
-        // Tabs
-        val tabRow = LinearLayout(this)
-        tabRow.orientation = LinearLayout.HORIZONTAL
-        tabRow.setPadding(0, dp(10), 0, dp(6))
-        tabRow.addView(actionButton("Moves") { showTab(Tab.PLAY) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        tabRow.addView(actionButton("Review") { showTab(Tab.REVIEW) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        tabRow.addView(actionButton("Puzzles") { showTab(Tab.PUZZLES) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        tabRow.addView(actionButton("Courses") { showTab(Tab.COURSES) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(tabRow)
+        // (v4: old tab row replaced by top page navigation)
 
         // Panels
         playPanel = panel()
@@ -344,13 +399,65 @@ class MainActivity : Activity() {
         coursesPanel.addView(coursesLayout)
         root.addView(coursesPanel)
 
+        homePanel = panel()
+        homeLayout = LinearLayout(this); homeLayout.orientation = LinearLayout.VERTICAL
+        homePanel.addView(homeLayout); root.addView(homePanel)
+
+        lessonPanel = panel()
+        lessonLayout = LinearLayout(this); lessonLayout.orientation = LinearLayout.VERTICAL
+        lessonPanel.addView(lessonLayout); root.addView(lessonPanel)
+
+        techniquesPanel = panel()
+        techniquesLayout = LinearLayout(this); techniquesLayout.orientation = LinearLayout.VERTICAL
+        techniquesPanel.addView(techniquesLayout); root.addView(techniquesPanel)
+
+        chessComPanel = panel()
+        val ccInfo = label(
+            "Enter your Chess.com username once. Password is NEVER needed.\n" +
+                "Tap Analyse All Games: the app fetches your latest 40 games and analyses EVERY game automatically, " +
+                "then shows your common mistakes and improvement plan.",
+            14f, Color.parseColor("#E8F0FF"))
+        ccInfo.setPadding(0, 0, 0, dp(10)); chessComPanel.addView(ccInfo)
+        chessComUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
+        chessComPanel.addView(chessComUserEdit)
+        val ccRow = LinearLayout(this); ccRow.orientation = LinearLayout.HORIZONTAL
+        ccRow.setPadding(0, dp(10), 0, 0)
+        ccRow.addView(actionButton("Analyse All Games", true) {
+            fetchChessComGames(chessComUserEdit.text.toString().trim())
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+        ccRow.addView(actionButton("Cancel") {
+            batchCancelled = true
+            batchStatusView.text = "Cancelling after current game..."
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        chessComPanel.addView(ccRow)
+        batchProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        batchProgress.max = 100; batchProgress.progress = 0
+        val bpLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16))
+        bpLp.topMargin = dp(12); batchProgress.layoutParams = bpLp
+        chessComPanel.addView(batchProgress)
+        batchStatusView = label("No batch analysis yet. Your report will appear here.", 14f, Color.parseColor("#C6FF00"))
+        batchStatusView.setPadding(0, dp(8), 0, dp(4)); chessComPanel.addView(batchStatusView)
+        val pdfBtn = actionButton("Generate My Improvement PDF", true) { generatePersonalPdf() }
+        val pdfLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        pdfLp.topMargin = dp(6); pdfLp.bottomMargin = dp(10); pdfBtn.layoutParams = pdfLp
+        chessComPanel.addView(pdfBtn)
+        chessComLayout = LinearLayout(this); chessComLayout.orientation = LinearLayout.VERTICAL
+        chessComPanel.addView(chessComLayout); root.addView(chessComPanel)
+
+        profilePanel = panel()
+        profileLayout = LinearLayout(this); profileLayout.orientation = LinearLayout.VERTICAL
+        profilePanel.addView(profileLayout); root.addView(profilePanel)
+
         scrollView = ScrollView(this)
         scrollView.addView(root)
         setContentView(scrollView)
 
         updateSettingButtons()
         buildCourses()
-        showTab(Tab.PLAY)
+        buildTechniques()
+        buildHome()
+        buildProfile()
+        showPage(Page.HOME)
     }
 
     private fun panel(): LinearLayout {
@@ -368,11 +475,238 @@ class MainActivity : Activity() {
 
     private fun showTab(t: Tab) {
         tab = t
-        playPanel.visibility = if (t == Tab.PLAY) View.VISIBLE else View.GONE
-        reviewPanel.visibility = if (t == Tab.REVIEW) View.VISIBLE else View.GONE
-        puzzlePanel.visibility = if (t == Tab.PUZZLES) View.VISIBLE else View.GONE
-        coursesPanel.visibility = if (t == Tab.COURSES) View.VISIBLE else View.GONE
-        if (t == Tab.PUZZLES && mode != Mode.PUZZLE) nextPuzzle()
+        showPage(when (t) {
+            Tab.PLAY -> Page.PLAY
+            Tab.REVIEW -> Page.REVIEW
+            Tab.PUZZLES -> Page.PUZZLES
+            Tab.COURSES -> Page.LEARN
+        })
+    }
+
+    // ---------- v4 separate pages ----------
+    private fun showPage(pg: Page) {
+        page = pg
+        val boardPages = setOf(Page.PLAY, Page.LESSON, Page.PUZZLES, Page.REVIEW)
+        boardSection.visibility = if (pg in boardPages) View.VISIBLE else View.GONE
+        controlsSection.visibility = if (pg == Page.PLAY) View.VISIBLE else View.GONE
+        homePanel.visibility = if (pg == Page.HOME) View.VISIBLE else View.GONE
+        playPanel.visibility = if (pg == Page.PLAY) View.VISIBLE else View.GONE
+        lessonPanel.visibility = if (pg == Page.LESSON) View.VISIBLE else View.GONE
+        coursesPanel.visibility = if (pg == Page.LEARN) View.VISIBLE else View.GONE
+        techniquesPanel.visibility = if (pg == Page.TECHNIQUES) View.VISIBLE else View.GONE
+        puzzlePanel.visibility = if (pg == Page.PUZZLES) View.VISIBLE else View.GONE
+        reviewPanel.visibility = if (pg == Page.REVIEW) View.VISIBLE else View.GONE
+        chessComPanel.visibility = if (pg == Page.CHESSCOM) View.VISIBLE else View.GONE
+        profilePanel.visibility = if (pg == Page.PROFILE) View.VISIBLE else View.GONE
+        val (title, help) = when (pg) {
+            Page.HOME -> "⌂ Home" to "Choose one thing. Play, learn, solve, or analyse all your Chess.com games."
+            Page.PLAY -> "♞ Play" to "Play vs AI or 2 players. Hint = best move. Undo takes back the AI move so you can play it yourself."
+            Page.LEARN -> "♝ Learn: Courses" to "Tap a lesson. Read it on its own page, then play the move on the board."
+            Page.LESSON -> "♝ Lesson" to "Read each section, then play the lesson move on the board above."
+            Page.TECHNIQUES -> "♜ Techniques & Knowledge" to "Grandmaster course chapters, clear and readable. Tap a chapter."
+            Page.PUZZLES -> "♟ Puzzles" to "First from your own mistakes, then your weakest type. Find the best move."
+            Page.REVIEW -> "★ Game Review" to "Analyse a game move by move: symbols, best move arrow, explanation, 10-step plan."
+            Page.CHESSCOM -> "♚ Chess.com Batch Analysis" to "Username only, no password. All latest games analysed automatically."
+            Page.PROFILE -> "♔ Profile & Progress" to "Your record, lessons, puzzles, mistakes and weakest area."
+        }
+        pageTitleView.text = title
+        pageHelpView.text = help
+        for ((navPage, btn) in navButtons) {
+            val active = navPage == pg || (pg == Page.LESSON && navPage == Page.LEARN) ||
+                (pg == Page.TECHNIQUES && navPage == Page.LEARN)
+            btn.background = if (active) {
+                val d = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(Color.parseColor("#C6FF00"), Color.parseColor("#00E5FF")))
+                d.cornerRadius = dp(14).toFloat(); d
+            } else glass(Color.parseColor("#141B2E"), Color.parseColor("#2E4A6B"), 14f)
+            btn.setTextColor(if (active) Color.parseColor("#0A0F1A") else Color.parseColor("#E8F0FF"))
+        }
+        when (pg) {
+            Page.HOME -> buildHome()
+            Page.PROFILE -> buildProfile()
+            Page.LEARN -> buildCourses()
+            Page.PUZZLES -> if (mode != Mode.PUZZLE) nextPuzzle()
+            else -> {}
+        }
+        scrollToTop()
+    }
+
+    private fun cardBox(): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.background = glass(Color.parseColor("#101A30"), Color.parseColor("#2E4A6B"), 16f)
+        c.setPadding(dp(14), dp(12), dp(14), dp(12))
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.bottomMargin = dp(10); c.layoutParams = lp
+        return c
+    }
+
+    private fun addCard(parent: LinearLayout, title: String, body: String, buttonText: String? = null, onClick: (() -> Unit)? = null) {
+        val c = cardBox()
+        c.addView(label(title, 17f, Color.parseColor("#C6FF00"), true))
+        if (body.isNotEmpty()) {
+            val b = label(body, 14f, Color.parseColor("#E8F0FF"))
+            b.setLineSpacing(0f, 1.2f); b.setPadding(0, dp(6), 0, 0); c.addView(b)
+        }
+        val click = onClick
+        if (buttonText != null && click != null) {
+            val btn = actionButton(buttonText, true, click)
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(10); btn.layoutParams = lp; c.addView(btn)
+        }
+        if (click != null) c.setOnClickListener { click() }
+        parent.addView(c)
+    }
+
+    private fun barText(done: Int, total: Int): String {
+        if (total <= 0) return "░░░░░░░░░░ 0%"
+        val filled = (done * 10 / total).coerceIn(0, 10)
+        return "█".repeat(filled) + "░".repeat(10 - filled) + "  $done/$total"
+    }
+
+    private fun totalLessons(): Int = Content.courses.sumOf { it.lessons.size }
+    private fun lessonsDone(): Int = (prefs.getStringSet("lessons_done", emptySet()) ?: emptySet()).size
+
+    private fun buildHome() {
+        if (!::homeLayout.isInitialized) return
+        homeLayout.removeAllViews()
+        val mistakes = loadMistakes()
+        addCard(homeLayout, "♞ Play vs AI",
+            "5 levels: Beginner 500 to Grandmaster 2400+. Tough tactics, brilliant hints, undo the AI move and play it yourself.",
+            "Play Now") { showPage(Page.PLAY) }
+        addCard(homeLayout, "♝ Continue Learning",
+            "Lessons progress  " + barText(lessonsDone(), totalLessons()) +
+                "\nCourses: openings, tactics, strategy, endgames, famous players, GM student path.",
+            "Open Courses") { showPage(Page.LEARN) }
+        addCard(homeLayout, "♜ Techniques & Knowledge",
+            "Grandmaster course chapters in clear pages: mindset, openings, tactics, strategy, endgames, training system.",
+            "Read Techniques") { buildTechniques(); showPage(Page.TECHNIQUES) }
+        addCard(homeLayout, "♟ Daily Puzzles",
+            "Solved: " + prefs.getInt("puzzles_solved_count", 0) +
+                "   Mistakes recorded: " + mistakes.size +
+                (weakestType()?.let { "\nWeakest area: $it" } ?: "\nReview a game to create puzzles from your mistakes."),
+            "Solve Puzzles") { showPage(Page.PUZZLES) }
+        addCard(homeLayout, "♚ Analyse All Chess.com Games",
+            "Enter username once. Your latest 40 games are analysed automatically. See common mistakes among all games and your improvement plan.",
+            "Batch Analysis") { showPage(Page.CHESSCOM) }
+        addCard(homeLayout, "♔ Your Progress",
+            "Record vs AI: W " + prefs.getInt("wins", 0) + "  L " + prefs.getInt("losses", 0) +
+                "  D " + prefs.getInt("draws", 0) + "\nLessons  " + barText(lessonsDone(), totalLessons()),
+            "Open Profile") { showPage(Page.PROFILE) }
+    }
+
+    private fun buildProfile() {
+        if (!::profileLayout.isInitialized) return
+        profileLayout.removeAllViews()
+        val mistakes = loadMistakes()
+        val byType = mistakes.groupBy { it.type }.entries.sortedByDescending { it.value.size }
+        val typeText = if (byType.isEmpty()) "No mistakes recorded yet. Review a game or run Chess.com batch analysis."
+            else byType.joinToString("\n") { it.key + ": " + it.value.size + "  " + "█".repeat(it.value.size.coerceAtMost(20)) }
+        addCard(profileLayout, "♔ Record vs AI",
+            "Wins " + prefs.getInt("wins", 0) + "   Losses " + prefs.getInt("losses", 0) + "   Draws " + prefs.getInt("draws", 0) +
+                "\nAI level: " + levelNames[level - 1])
+        addCard(profileLayout, "♝ Lessons", barText(lessonsDone(), totalLessons()) + " lessons complete",
+            "Continue Lessons") { showPage(Page.LEARN) }
+        addCard(profileLayout, "♟ Puzzles & Mistakes",
+            "Puzzles solved: " + prefs.getInt("puzzles_solved_count", 0) +
+                "\nMistakes recorded: " + mistakes.size +
+                (weakestType()?.let { "\nWeakest area: $it" } ?: "") + "\n\n" + typeText,
+            "Train Weakest Area") { showPage(Page.PUZZLES) }
+        val user = prefs.getString("chesscom_username", "") ?: ""
+        val remember = prefs.getString("batch_remember", "") ?: ""
+        if (remember.isNotEmpty()) {
+            addCard(profileLayout, "📌 Improvements To Remember", remember,
+                "Generate My Improvement PDF") { showPage(Page.CHESSCOM); generatePersonalPdf() }
+        }
+        addCard(profileLayout, "♚ Chess.com",
+            if (user.isEmpty()) "No username saved yet." else "Username: $user\nRun batch analysis to update common mistakes.",
+            "Analyse All Games") { showPage(Page.CHESSCOM) }
+    }
+
+    private fun buildTechniques() {
+        if (!::techniquesLayout.isInitialized) return
+        techniquesLayout.removeAllViews()
+        val intro = label("Tap a chapter. Each chapter is its own clear page. " +
+            "This is the grandmaster course PDF content, readable inside the app.",
+            14f, Color.parseColor("#E8F0FF"))
+        intro.setPadding(0, 0, 0, dp(12)); techniquesLayout.addView(intro)
+        Knowledge.chapters.forEach { ch ->
+            addCard(techniquesLayout, ch.icon + "  " + ch.title, ch.subtitle, "Read Chapter") {
+                showTechniqueChapter(ch)
+            }
+        }
+        addCard(techniquesLayout, "♝ Practice What You Read",
+            "Techniques become skill only on the board. Do the matching course lessons.",
+            "Open Courses") { showPage(Page.LEARN) }
+    }
+
+    private fun showTechniqueChapter(ch: KnowledgeChapter) {
+        techniquesLayout.removeAllViews()
+        val back = actionButton("◀ All Chapters") { buildTechniques(); scrollToTop() }
+        val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        blp.bottomMargin = dp(10); back.layoutParams = blp; techniquesLayout.addView(back)
+        addCard(techniquesLayout, ch.icon + "  " + ch.title, ch.subtitle)
+        // Split body into sections by ALL-CAPS heading lines for clarity.
+        var heading = "Overview"
+        val buf = StringBuilder()
+        fun flush() {
+            if (buf.isNotBlank()) addCard(techniquesLayout, heading, buf.toString().trim())
+            buf.clear()
+        }
+        for (line in ch.body.lines()) {
+            val t = line.trim()
+            val isHeading = t.length in 4..60 && t == t.uppercase() && t.any { it.isLetter() }
+            if (isHeading) { flush(); heading = t.lowercase().replaceFirstChar { it.uppercase() } }
+            else buf.append(line).append("\n")
+        }
+        flush()
+        addCard(techniquesLayout, "Practice This Chapter",
+            "Open the matching course and play the lesson moves on the board.",
+            "Open Matching Course") {
+            showPage(Page.LEARN)
+            val course = Content.courses.getOrNull(ch.courseIndex)
+            if (course != null) showCoursePopup(ch.courseIndex, course)
+        }
+        showPage(Page.TECHNIQUES)
+    }
+
+    private fun buildLessonPage(courseIndex: Int, lessonIndex: Int, lesson: Lesson) {
+        val course = Content.courses[courseIndex]
+        lessonLayout.removeAllViews()
+        addCard(lessonLayout, "♝ " + lesson.title,
+            course.title + "  •  Lesson " + (lessonIndex + 1) + " of " + course.lessons.size +
+                "\nProgress  " + barText(lessonsDone(), totalLessons()))
+        addCard(lessonLayout, "1. What and Why", lesson.overview)
+        addCard(lessonLayout, "2. Key Ideas", lesson.keyIdeas)
+        addCard(lessonLayout, "3. Plan Steps", lesson.plan)
+        addCard(lessonLayout, "4. Common Mistakes", lesson.mistakes)
+        addCard(lessonLayout, "5. Example Moves", lesson.example)
+        addCard(lessonLayout, "6. Your Task",
+            lesson.text + "\n\nNow play the move on the board above.",
+            "Go To Board") { scrollToTop() }
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        val prev = prevLessonBefore(courseIndex, lessonIndex)
+        val next = nextLessonAfter(courseIndex, lessonIndex)
+        row.addView(actionButton("◀ Prev Lesson") {
+            if (prev != null) openLesson(prev.first, prev.second, prev.third)
+            else setStatus("This is the first lesson.")
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(actionButton("Next Lesson ▶") {
+            if (next != null) openLesson(next.first, next.second, next.third)
+            else setStatus("This is the final lesson.")
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(actionButton("All Lessons") { showPage(Page.LEARN) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        lessonLayout.addView(row)
+    }
+
+    private fun prevLessonBefore(courseIndex: Int, lessonIndex: Int): Triple<Int, Int, Lesson>? {
+        val flat = mutableListOf<Triple<Int, Int, Lesson>>()
+        Content.courses.forEachIndexed { ci, course ->
+            course.lessons.forEachIndexed { li, lesson -> flat.add(Triple(ci, li, lesson)) }
+        }
+        val idx = flat.indexOfFirst { it.first == courseIndex && it.second == lessonIndex }
+        return if (idx > 0) flat[idx - 1] else null
     }
 
     private fun updateSettingButtons() {
@@ -852,6 +1186,121 @@ class MainActivity : Activity() {
         )
     }
 
+    // ---------- Analysis engine (single game + Chess.com batch) ----------
+    private data class GameAnalysis(
+        val accuracy: Int,
+        val whiteAccuracy: Int,
+        val blackAccuracy: Int,
+        val counts: Map<String, Int>,
+        val detailedTypes: Map<String, Int>,
+        val phaseLoss: Map<String, Int>,
+        val phaseCount: Map<String, Int>,
+        val entries: List<ReviewEntry>,
+        val newMistakes: List<MistakeRecord>,
+        val moveText: String,
+        val analysedMoves: Int
+    )
+
+    private fun detailedMistakeType(state: ChessState, played: Move, best: Move?, moveNumber: Int): String {
+        val next = ChessEngine.makeMove(state, played)
+        val oppBestCapture = ChessEngine.legalMoves(next).maxOfOrNull { m ->
+            val victim = abs(next.board[m.to])
+            if (victim >= 2) intArrayOf(0, 100, 320, 330, 500, 900, 0)[victim] else 0
+        } ?: 0
+        val pieceCount = state.board.count { it != 0 }
+        return when {
+            oppBestCapture >= 300 -> "Hanging piece"
+            best != null && ChessEngine.detectTactic(state, best) != null -> "Missed tactic"
+            moveNumber <= 10 -> "Opening principle"
+            pieceCount <= 12 -> "Endgame technique"
+            else -> "Positional / calculation"
+        }
+    }
+
+    private fun phaseOf(state: ChessState, moveNumber: Int): String {
+        val pieceCount = state.board.count { it != 0 }
+        return when {
+            moveNumber <= 10 -> "Opening"
+            pieceCount <= 14 -> "Endgame"
+            else -> "Middlegame"
+        }
+    }
+
+    /** Pure analysis (call on background thread). Returns null if cancelled. */
+    private fun analyseGameData(
+        statesIn: List<ChessState>, movesIn: List<Move>, sansIn: List<String>,
+        analyseWhite: Boolean, analyseBoth: Boolean, timeMsPerMove: Long,
+        shouldContinue: () -> Boolean = { true }
+    ): GameAnalysis? {
+        val states = statesIn.map { it.copy() }
+        val moves = movesIn.toList(); val sans = sansIn.toList()
+        val sb = StringBuilder()
+        var totalLoss = 0; var analysed = 0
+        val counts = mutableMapOf<String, Int>()
+        val detailed = mutableMapOf<String, Int>()
+        val phaseLoss = mutableMapOf<String, Int>()
+        val phaseCount = mutableMapOf<String, Int>()
+        val entries = mutableListOf<ReviewEntry>()
+        var whiteLoss = 0; var whiteMoves = 0; var blackLoss = 0; var blackMoves = 0
+        val newMistakes = mutableListOf<MistakeRecord>()
+        for (i in moves.indices) {
+            if (!shouldContinue()) return null
+            val state = states[i]; val played = moves[i]
+            val isAnalysedSide = analyseBoth || state.whiteToMove == analyseWhite
+            val (bestScore, bestMove, _) = ChessEngine.searchTimed(state, timeMsPerMove, 32, contempt = 10)
+            val playedScore = ChessEngine.moveScore(state, played, 4)
+            val loss = if (state.whiteToMove) (bestScore - playedScore).coerceIn(0, 2000)
+                else (playedScore - bestScore).coerceIn(0, 2000)
+            if (state.whiteToMove) { whiteLoss += loss; whiteMoves++ }
+            else { blackLoss += loss; blackMoves++ }
+            val (label, symbol) = classifyLabel(state, played, loss, bestScore)
+            val moveNo = i / 2 + 1
+            val side = if (state.whiteToMove) "White" else "Black"
+            sb.append(moveNo).append(if (state.whiteToMove) ". " else "... ")
+                .append(sans[i]).append(" ").append(symbol)
+                .append("  [").append(side).append("]  ").append(label)
+            if (loss > 50 && bestMove != null) {
+                sb.append("  best was ").append(ChessEngine.san(state, bestMove))
+                sb.append(" - ").append(explainMistake(state, played, bestMove, moveNo))
+            }
+            sb.append("  (loss ").append(loss).append("cp)
+")
+            entries.add(ReviewEntry(
+                moveNumber = moveNo, whiteMoved = state.whiteToMove, san = sans[i],
+                bestSan = bestMove?.let { ChessEngine.san(state, it) } ?: sans[i],
+                label = label, symbol = symbol, loss = loss,
+                stateBefore = state.copy(), stateAfter = ChessEngine.makeMove(state, played),
+                played = played, best = bestMove,
+                explanation = explainReviewMove(state, played, bestMove, label, loss, moveNo, bestScore, playedScore)
+            ))
+            if (isAnalysedSide) {
+                analysed++; totalLoss += loss
+                counts[label] = (counts[label] ?: 0) + 1
+                val phase = phaseOf(state, moveNo)
+                phaseLoss[phase] = (phaseLoss[phase] ?: 0) + loss
+                phaseCount[phase] = (phaseCount[phase] ?: 0) + 1
+                if (loss > 100 && bestMove != null) {
+                    val dtype = detailedMistakeType(state, played, bestMove, moveNo)
+                    detailed[dtype] = (detailed[dtype] ?: 0) + 1
+                    newMistakes.add(MistakeRecord(
+                        ChessEngine.toFen(state), played.uci(), bestMove.uci(),
+                        classifyMistake(state, played, moveNo), loss))
+                }
+            }
+        }
+        fun accuracyOf(lossSum: Int, count: Int): Int =
+            if (count == 0) 100 else (100 - (lossSum / count) / 4).coerceIn(0, 100)
+        return GameAnalysis(
+            accuracy = accuracyOf(totalLoss, analysed),
+            whiteAccuracy = accuracyOf(whiteLoss, whiteMoves),
+            blackAccuracy = accuracyOf(blackLoss, blackMoves),
+            counts = counts, detailedTypes = detailed,
+            phaseLoss = phaseLoss, phaseCount = phaseCount,
+            entries = entries, newMistakes = newMistakes,
+            moveText = sb.toString(), analysedMoves = analysed
+        )
+    }
+
     private fun analyseInternal(
         statesIn: List<ChessState>,
         movesIn: List<Move>,
@@ -861,122 +1310,43 @@ class MainActivity : Activity() {
         headerPrefix: String,
         dedupeKey: String
     ) {
-        if (movesIn.isEmpty()) {
-            reviewView.text = "No moves to analyse yet."
-            return
-        }
+        if (movesIn.isEmpty()) { reviewView.text = "No moves to analyse yet."; return }
         if (thinking) return
         thinking = true
         reviewView.text = "Analysing every move with deep engine search..."
         refresh()
-        val states = statesIn.map { it.copy() }
-        val moves = movesIn.toList()
-        val sans = sansIn.toList()
         executor.execute {
-            val sb = StringBuilder()
-            var totalLoss = 0
-            var analysed = 0
-            var bestCount = 0
-            var mistakeCount = 0
-            var blunderCount = 0
-            var brilliantCount = 0
-            var excellentCount = 0
-            var goodCount = 0
-            var inaccuracyCount = 0
-            val entries = mutableListOf<ReviewEntry>()
-            var whiteLoss = 0; var whiteMoves = 0
-            var blackLoss = 0; var blackMoves = 0
-            val newMistakes = mutableListOf<MistakeRecord>()
-            for (i in moves.indices) {
-                val state = states[i]
-                val played = moves[i]
-                val isAnalysedSide = analyseBoth || state.whiteToMove == analyseWhite
-                val (bestScore, bestMove, _) = ChessEngine.searchTimed(state, 220L, 32, contempt = 10)
-                val playedScore = ChessEngine.moveScore(state, played, 4)
-                val loss = if (state.whiteToMove) {
-                    (bestScore - playedScore).coerceIn(0, 2000)
-                } else {
-                    (playedScore - bestScore).coerceIn(0, 2000)
-                }
-                if (state.whiteToMove) { whiteLoss += loss; whiteMoves++ }
-                else { blackLoss += loss; blackMoves++ }
-                val (label, symbol) = classifyLabel(state, played, loss, bestScore)
-                val moveNo = i / 2 + 1
-                val side = if (state.whiteToMove) "White" else "Black"
-                sb.append(moveNo).append(if (state.whiteToMove) ". " else "... ")
-                    .append(sans[i]).append(" ").append(symbol)
-                    .append("  [").append(side).append("]  ").append(label)
-                if (loss > 50 && bestMove != null) {
-                    sb.append("  best was ").append(ChessEngine.san(state, bestMove))
-                    sb.append(" - ").append(explainMistake(state, played, bestMove, moveNo))
-                }
-                sb.append("  (loss ").append(loss).append("cp)\n")
-                entries.add(
-                    ReviewEntry(
-                        moveNumber = moveNo,
-                        whiteMoved = state.whiteToMove,
-                        san = sans[i],
-                        bestSan = bestMove?.let { ChessEngine.san(state, it) } ?: sans[i],
-                        label = label,
-                        symbol = symbol,
-                        loss = loss,
-                        stateBefore = state.copy(),
-                        stateAfter = ChessEngine.makeMove(state, played),
-                        played = played,
-                        best = bestMove,
-                        explanation = explainReviewMove(
-                            state, played, bestMove, label, loss, moveNo, bestScore, playedScore
-                        )
-                    )
-                )
-                if (isAnalysedSide) {
-                    analysed++
-                    totalLoss += loss
-                    when (label) {
-                        "Brilliant" -> brilliantCount++
-                        "Excellent" -> excellentCount++
-                        "Best" -> bestCount++
-                        "Good" -> goodCount++
-                        "Inaccuracy" -> inaccuracyCount++
-                        "Mistake" -> mistakeCount++
-                        else -> blunderCount++
-                    }
-                    if (loss > 100 && bestMove != null) {
-                        newMistakes.add(
-                            MistakeRecord(
-                                ChessEngine.toFen(state), played.uci(), bestMove.uci(),
-                                classifyMistake(state, played, moveNo), loss
-                            )
-                        )
-                    }
-                }
-            }
-            fun accuracyOf(lossSum: Int, count: Int): Int =
-                if (count == 0) 100 else (100 - (lossSum / count) / 4).coerceIn(0, 100)
-            val accuracy = accuracyOf(totalLoss, analysed)
-            val header = headerPrefix +
-                "Your accuracy: $accuracy%   Brilliant !!: $brilliantCount   Excellent !: $excellentCount   Best ★: $bestCount   Good ✓: $goodCount\n" +
-                "Inaccuracies ?!: $inaccuracyCount   Mistakes ?: $mistakeCount   Blunders ??: $blunderCount\n" +
-                "Replay: use Prev / Next under the board. Symbol shows on the played piece, cyan arrow is the best move.\n" +
-                "White accuracy: ${accuracyOf(whiteLoss, whiteMoves)}%   Black accuracy: ${accuracyOf(blackLoss, blackMoves)}%\n" +
-                "Mistakes saved for puzzles: ${newMistakes.size}. Open Puzzles to train them.\n\n"
+            val a = analyseGameData(statesIn, movesIn, sansIn, analyseWhite, analyseBoth, 220L)
             handler.post {
                 thinking = false
+                if (a == null) { refresh(); return@post }
                 val reviewed = (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).toMutableSet()
                 if (dedupeKey !in reviewed) {
                     reviewed.add(dedupeKey)
                     prefs.edit().putStringSet("reviewed_keys", reviewed).apply()
-                    val all = loadMistakes()
-                    all.addAll(newMistakes)
-                    saveMistakes(all)
+                    val all = loadMistakes(); all.addAll(a.newMistakes); saveMistakes(all)
                 }
-                reviewView.text = header + sb.toString()
-                reviewEntries = entries
+                fun c(k: String) = a.counts[k] ?: 0
+                val header = headerPrefix +
+                    "Your accuracy: ${a.accuracy}%   Brilliant !!: ${c("Brilliant")}   Excellent !: ${c("Excellent")}   Best ★: ${c("Best")}   Good ✓: ${c("Good")}
+" +
+                    "Inaccuracies ?!: ${c("Inaccuracy")}   Mistakes ?: ${c("Mistake")}   Blunders ??: ${c("Blunder")}
+" +
+                    "Replay: use Prev / Next under the board. Symbol shows on the played piece, cyan arrow is the best move.
+" +
+                    "White accuracy: ${a.whiteAccuracy}%   Black accuracy: ${a.blackAccuracy}%
+" +
+                    "Mistakes saved for puzzles: ${a.newMistakes.size}. Open Puzzles to train them.
+
+"
+                reviewView.text = header + a.moveText
+                reviewEntries = a.entries
                 refresh()
-                if (entries.isNotEmpty()) showReviewReplay(0)
+                if (a.entries.isNotEmpty()) showReviewReplay(0)
             }
         }
     }
+
 
 
     // ---------- Review replay ----------
@@ -1170,10 +1540,16 @@ class MainActivity : Activity() {
         val solvedKeys = prefs.getStringSet("puzzle_solved", emptySet()) ?: emptySet()
         val unsolvedMistakes = mistakes.filter { it.fen !in solvedKeys }
         if (unsolvedMistakes.isNotEmpty()) {
-            val m = unsolvedMistakes[Random.nextInt(unsolvedMistakes.size)]
+            // Prioritized: most frequent mistake type first, then biggest loss.
+            val typeFreq = mistakes.groupBy { it.type }.mapValues { it.value.size }
+            val m = unsolvedMistakes.sortedWith(
+                compareByDescending<MistakeRecord> { typeFreq[it.type] ?: 0 }
+                    .thenByDescending { it.cpLoss }
+            ).first()
             currentPuzzle = Puzzle(
                 "Your Mistake - " + m.type, m.fen, m.bestUci, m.type,
-                "You played " + m.playedUci + " and lost " + m.cpLoss + "cp. Find the best move now."
+                "Priority puzzle: your most common mistake type first. You played " + m.playedUci +
+                    " and lost " + m.cpLoss + "cp. Find the best move now."
             )
             puzzleFromMistake = true
         } else {
@@ -1723,32 +2099,18 @@ class MainActivity : Activity() {
     }
 
     private fun chessComPopup() {
-        val container = LinearLayout(this)
-        container.orientation = LinearLayout.VERTICAL
-        val info = label(
-            "Enter your Chess.com username only. Password is NEVER needed and never asked: " +
-                "Chess.com public API gives your finished games without login. " +
-                "The app fetches your latest games, you tap one, and it reviews the full game. " +
-                "Your mistakes are saved and become puzzles. Internet is required for this fetch.",
-            14f, Color.parseColor("#B9C7E6")
-        )
-        info.setPadding(0, 0, 0, dp(10))
-        container.addView(info)
-        val edit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
-        container.addView(edit)
-        showCustomPopup(
-            "My Chess.com Games", container, "Fetch My Games",
-            { fetchChessComGames(edit.text.toString().trim()) },
-            "Cancel", { },
-            contentHeightDp = 300
-        )
+        // v4: dedicated Chess.com batch analysis page.
+        if (::chessComUserEdit.isInitialized) {
+            chessComUserEdit.setText(prefs.getString("chesscom_username", "") ?: "")
+        }
+        showPage(Page.CHESSCOM)
     }
 
     private fun httpGet(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 20000
-        conn.setRequestProperty("User-Agent", "ZenChess/3.0 (Android; contact: app user)")
+        conn.setRequestProperty("User-Agent", "ZenChess/4.1 (Android; contact: app user)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
@@ -1762,35 +2124,45 @@ class MainActivity : Activity() {
         }
     }
 
+    private data class BatchGameResult(
+        val game: ChessComGame,
+        val imported: ImportedGame,
+        val userWhite: Boolean,
+        val analysis: GameAnalysis
+    )
+
     private fun fetchChessComGames(usernameRaw: String) {
         val username = usernameRaw.trim().lowercase()
         if (username.isEmpty() || username.any { it.isWhitespace() }) {
-            showPopup("Username Needed",
-                "Type your Chess.com username exactly, without spaces. Password is never needed.",
-                "OK", { chessComPopup() }, bodyHeightDp = 180)
+            showPage(Page.CHESSCOM)
+            batchStatusView.text = "Type your Chess.com username exactly, without spaces. Password is never needed."
+            return
+        }
+        if (batchRunning || thinking) {
+            batchStatusView.text = "Analysis is already running. Wait or tap Cancel."
             return
         }
         prefs.edit().putString("chesscom_username", username).apply()
-        if (thinking) return
+        batchCancelled = false
+        batchRunning = true
         thinking = true
-        showTab(Tab.REVIEW)
-        reviewView.text = "Fetching latest games for $username from Chess.com public API..."
+        showPage(Page.CHESSCOM)
+        chessComLayout.removeAllViews()
+        batchProgress.progress = 5
+        batchStatusView.text = "Fetching latest games for $username from Chess.com public API..."
         refresh()
         executor.execute {
             try {
                 val encoded = URLEncoder.encode(username, "UTF-8")
                 val archivesJson = JSONObject(
-                    httpGet("https://api.chess.com/pub/player/$encoded/games/archives")
-                )
+                    httpGet("https://api.chess.com/pub/player/$encoded/games/archives"))
                 val archives = archivesJson.optJSONArray("archives")
-                if (archives == null || archives.length() == 0) {
-                    throw IllegalStateException("NO_GAMES")
-                }
+                if (archives == null || archives.length() == 0) throw IllegalStateException("NO_GAMES")
                 val games = mutableListOf<ChessComGame>()
-                // Latest two months, newest first.
                 val months = (0 until archives.length()).map { archives.getString(it) }
-                    .takeLast(2).reversed()
+                    .takeLast(12).reversed()
                 for (monthUrl in months) {
+                    if (batchCancelled || games.size >= 40) break
                     val monthJson = JSONObject(httpGet(monthUrl))
                     val arr = monthJson.optJSONArray("games") ?: continue
                     for (i in 0 until arr.length()) {
@@ -1799,108 +2171,446 @@ class MainActivity : Activity() {
                         if (pgn.isBlank()) continue
                         val white = g.optJSONObject("white")
                         val black = g.optJSONObject("black")
-                        games.add(
-                            ChessComGame(
-                                pgn = pgn,
-                                whiteName = white?.optString("username", "White") ?: "White",
-                                blackName = black?.optString("username", "Black") ?: "Black",
-                                whiteResult = white?.optString("result", "") ?: "",
-                                blackResult = black?.optString("result", "") ?: "",
-                                endTimeSec = g.optLong("end_time", 0L),
-                                timeClass = g.optString("time_class", ""),
-                                url = g.optString("url", "")
-                            )
-                        )
+                        games.add(ChessComGame(
+                            pgn = pgn,
+                            whiteName = white?.optString("username", "White") ?: "White",
+                            blackName = black?.optString("username", "Black") ?: "Black",
+                            whiteResult = white?.optString("result", "") ?: "",
+                            blackResult = black?.optString("result", "") ?: "",
+                            endTimeSec = g.optLong("end_time", 0L),
+                            timeClass = g.optString("time_class", ""),
+                            url = g.optString("url", "")))
                     }
-                    if (games.size >= 50) break
                 }
                 games.sortByDescending { it.endTimeSec }
-                val top = games.take(50)
+                val top = games.take(40)
+                if (top.isEmpty()) throw IllegalStateException("NO_GAMES")
+                // ---- Batch analysis: ALL games, automatically ----
+                val results = mutableListOf<BatchGameResult>()
+                var skipped = 0
+                for ((index, g) in top.withIndex()) {
+                    if (batchCancelled) break
+                    val imported = parsePgn(g.pgn)
+                    if (imported == null) { skipped++; continue }
+                    val userWhite = g.whiteName.equals(username, ignoreCase = true)
+                    handler.post {
+                        batchProgress.progress = 10 + (index * 85 / top.size)
+                        batchStatusView.text = "Analysing game ${index + 1} of ${top.size}: " +
+                            imported.title + "
+This runs automatically. You can cancel anytime."
+                    }
+                    val a = analyseGameData(
+                        imported.states, imported.moves, imported.sans,
+                        analyseWhite = userWhite, analyseBoth = false,
+                        timeMsPerMove = 110L, shouldContinue = { !batchCancelled })
+                    if (a == null) break
+                    results.add(BatchGameResult(g, imported, userWhite, a))
+                }
+                val wasCancelled = batchCancelled
                 handler.post {
-                    thinking = false
+                    batchRunning = false; thinking = false
+                    batchProgress.progress = if (wasCancelled) batchProgress.progress else 100
                     refresh()
-                    if (top.isEmpty()) {
-                        reviewView.text = "No finished games found for $username in the latest months."
+                    if (results.isEmpty()) {
+                        batchStatusView.text = if (wasCancelled)
+                            "Batch analysis cancelled. No report yet. Tap Analyse All Games to restart."
+                        else "No analysable games found for $username. Variants such as Chess960 are skipped."
                     } else {
-                        reviewView.text = "Fetched ${top.size} games for $username. Tap a game to review it."
-                        showChessComGameList(username, top)
+                        saveBatchMistakes(results)
+                        batchStatusView.text = (if (wasCancelled) "Cancelled. Partial report from " else "Done. Report from ") +
+                            results.size + " games" + (if (skipped > 0) " ($skipped skipped)" else "") + "."
+                        buildBatchReport(username, results)
                     }
                 }
             } catch (e: Exception) {
                 handler.post {
-                    thinking = false
+                    batchRunning = false; thinking = false; batchProgress.progress = 0
                     refresh()
                     val msg = when (e.message) {
-                        "NOT_FOUND" -> "Chess.com username \"$username\" was not found. Check the spelling. Password is never needed."
-                        "NO_GAMES" -> "No game archives found for \"$username\". Play a finished game on Chess.com first, or use Import PGN."
-                        else -> "Could not fetch games. Check internet and try again, or use Import PGN paste. (${e.message ?: "network error"})"
+                        "NOT_FOUND" -> "Chess.com username \"$username\" was not found. Check spelling. Password is never needed."
+                        "NO_GAMES" -> "No finished games found for \"$username\" in the latest months. Play a game on Chess.com first, or use Import PGN in Review."
+                        else -> "Could not fetch games. Check internet and try again, or use Import PGN in Review. (${e.message ?: "network error"})"
                     }
-                    reviewView.text = msg
-                    showPopup("Chess.com Fetch Failed", msg, "Try Again",
-                        { chessComPopup() }, "Import PGN Instead",
-                        { importPgnPopup() }, bodyHeightDp = 240)
+                    batchStatusView.text = msg
                 }
             }
         }
     }
 
-    private fun showChessComGameList(username: String, games: List<ChessComGame>) {
-        val container = LinearLayout(this)
-        container.orientation = LinearLayout.VERTICAL
-        val info = label(
-            "Tap a game for full AI review. Username only was used, no password.",
-            13f, Color.parseColor("#B9C7E6")
-        )
-        info.setPadding(0, 0, 0, dp(10))
-        container.addView(info)
+    private fun saveBatchMistakes(results: List<BatchGameResult>) {
+        val reviewed = (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).toMutableSet()
+        val all = loadMistakes()
+        var added = 0
+        for (r in results) {
+            val key = "chesscom:" + (if (r.game.url.isNotEmpty()) r.game.url else r.game.pgn.hashCode().toString())
+            if (key !in reviewed) {
+                reviewed.add(key)
+                all.addAll(r.analysis.newMistakes)
+                added += r.analysis.newMistakes.size
+            }
+        }
+        prefs.edit().putStringSet("reviewed_keys", reviewed).apply()
+        saveMistakes(all)
+        if (added > 0) batchStatusView.text = batchStatusView.text.toString() +
+            "
+$added new mistakes saved as puzzles."
+    }
+
+    private fun improvementPlan(topType: String?, weakestPhase: String?): String {
+        val typeFix = when (topType) {
+            "Hanging piece" -> "1. BLUNDER CHECK before every move: what is attacked, what checks/captures/threats exist? (Grandmaster Habits course)
+"
+            "Missed tactic" -> "1. Scan CHECKS, CAPTURES, THREATS every move. Drill fork/pin/skewer puzzles daily. (Tactics Mastery course)
+"
+            "Opening principle" -> "1. Develop knights/bishops, castle early, connect rooks. Learn ONE opening as White and Black. (Famous Openings course)
+"
+            "Endgame technique" -> "1. Drill Lucena bridge, Philidor wall, opposition until automatic. (Endgames course)
+"
+            "Positional / calculation" -> "1. List 2-3 candidate moves, calculate forcing lines to a quiet position. (Grandmaster Habits course)
+"
+            else -> "1. Keep reviewing every game. Your mistake count is already low.
+"
+        }
+        val phaseFix = when (weakestPhase) {
+            "Opening" -> "2. Weakest phase: OPENING. First 10 moves: centre, develop, castle. No queen raids, no rook-pawn pushes.
+"
+            "Middlegame" -> "2. Weakest phase: MIDDLEGAME. Improve worst piece, find pawn breaks, attack weak squares.
+"
+            "Endgame" -> "2. Weakest phase: ENDGAME. Activate king and rook, push passed pawns, use opposition.
+"
+            else -> "2. Phases are balanced. Raise AI level and play longer games.
+"
+        }
+        return typeFix + phaseFix +
+            "3. Solve your mistake puzzles below (weakest type first), 15-20 minutes daily.
+" +
+            "4. Play 1 serious game daily vs AI, review it fully.
+" +
+            "5. Re-run this batch analysis after 2 weeks. The top common mistake must fall."
+    }
+
+
+    private fun outcomeOf(r: BatchGameResult): String = when {
+        r.userWhite && r.game.whiteResult == "win" -> "Won"
+        !r.userWhite && r.game.blackResult == "win" -> "Won"
+        r.game.whiteResult == "win" || r.game.blackResult == "win" -> "Lost"
+        else -> "Draw"
+    }
+
+    private fun worstUserEntry(r: BatchGameResult): ReviewEntry? =
+        r.analysis.entries.filter { it.whiteMoved == r.userWhite }.maxByOrNull { it.loss }
+
+    private fun gameTopType(r: BatchGameResult): String =
+        r.analysis.detailedTypes.entries.maxByOrNull { it.value }?.key ?: "No big mistake"
+
+    private fun gameImprovement(r: BatchGameResult): String {
+        val worst = worstUserEntry(r)
+        return if (worst == null || worst.loss <= 100) "Needs improvement: keep accuracy, raise level."
+        else "Needs improvement: " + gameTopType(r) + ". Worst move " + worst.moveNumber +
+            (if (worst.whiteMoved) ". " else "... ") + worst.san + " " + worst.symbol +
+            " (loss " + worst.loss + "cp), best was " + worst.bestSan + "."
+    }
+
+    private fun lossReason(r: BatchGameResult): String {
+        val worst = worstUserEntry(r)
+        val blunders = r.analysis.counts["Blunder"] ?: 0
+        val mistakes = r.analysis.counts["Mistake"] ?: 0
+        if (worst == null) return "No moves analysed."
+        val dtype = detailedMistakeType(worst.stateBefore, worst.played, worst.best, worst.moveNumber)
+        val phase = phaseOf(worst.stateBefore, worst.moveNumber)
+        return "Why lost: " + dtype + " in the " + phase.lowercase() + ". Turning point move " +
+            worst.moveNumber + (if (worst.whiteMoved) ". " else "... ") + worst.san + " " + worst.symbol +
+            " lost " + worst.loss + "cp; best was " + worst.bestSan + ". " +
+            "Game totals: $blunders blunders, $mistakes mistakes, accuracy ${r.analysis.accuracy}%."
+    }
+
+    private fun rememberList(sortedTypes: List<Map.Entry<String, Int>>, weakestPhase: String?): String {
+        val lines = mutableListOf<String>()
+        lines.add("□ Blunder check before EVERY move: checks, captures, threats. What is attacked?")
+        for ((type, count) in sortedTypes.take(3)) {
+            lines.add(when (type) {
+                "Hanging piece" -> "□ Hanging piece ($count x): never leave a piece undefended. Capture the attacker or defend first."
+                "Missed tactic" -> "□ Missed tactic ($count x): scan checks-captures-threats. Forks, pins, skewers before quiet moves."
+                "Opening principle" -> "□ Opening ($count x): centre, develop knights/bishops, castle, connect rooks."
+                "Endgame technique" -> "□ Endgame ($count x): king active, rook behind passed pawn, Lucena/Philidor/opposition."
+                else -> "□ Calculation ($count x): 2-3 candidate moves, calculate forcing lines to quiet position."
+            })
+        }
+        if (weakestPhase != null) lines.add("□ Weakest phase is $weakestPhase: slow down and double-check moves in that phase.")
+        lines.add("□ Solve mistake puzzles daily, weakest type first. Review every game.")
+        return lines.joinToString("\n")
+    }
+
+    // ---------- Personal improvement PDF ----------
+    private fun buildPdfDocument(text: String): PdfDocument {
+        val doc = PdfDocument()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val lines = mutableListOf<Pair<String, Boolean>>()
+        for (raw in text.lines()) {
+            val t = raw.trim()
+            val heading = t.isNotEmpty() && t.length <= 70 &&
+                (t == t.uppercase() || t.startsWith("ZEN CHESS") || t.startsWith("Personal"))
+            if (t.isEmpty()) { lines.add("" to false); continue }
+            var rest = t
+            while (rest.length > 88) {
+                var cut = rest.lastIndexOf(' ', 88)
+                if (cut < 40) cut = 88
+                lines.add(rest.substring(0, cut) to heading)
+                rest = rest.substring(cut).trim()
+            }
+            lines.add(rest to heading)
+        }
+        var pageNo = 1
+        var i = 0
+        while (i < lines.size) {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pageNo).create())
+            val canvas = page.canvas
+            var y = 52f
+            while (i < lines.size && y < 790f) {
+                val (line, heading) = lines[i]
+                paint.textSize = if (heading) 15f else 11f
+                paint.typeface = if (heading) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                paint.color = if (heading) Color.parseColor("#0A3D5C") else Color.parseColor("#141A28")
+                if (line.isNotEmpty()) canvas.drawText(line, 44f, y, paint)
+                y += if (heading) 24f else 16f
+                i++
+            }
+            paint.textSize = 9f; paint.typeface = Typeface.DEFAULT
+            paint.color = Color.parseColor("#666666")
+            canvas.drawText("Zen Chess personal improvement report - page $pageNo", 44f, 820f, paint)
+            doc.finishPage(page)
+            pageNo++
+        }
+        return doc
+    }
+
+    private fun generatePersonalPdf() {
+        val text = lastReportText.ifEmpty { prefs.getString("batch_report_text", "") ?: "" }
+        if (text.isBlank()) {
+            batchStatusView.text = "Run Analyse All Games first. Then tap Generate My Improvement PDF."
+            showPage(Page.CHESSCOM)
+            return
+        }
+        try {
+            val dir = getExternalFilesDir(null) ?: filesDir
+            val file = File(dir, "ZenChess-Improvement-Report.pdf")
+            val doc = buildPdfDocument(text)
+            FileOutputStream(file).use { doc.writeTo(it) }
+            doc.close()
+            batchStatusView.text = "PDF saved in app storage: " + file.name +
+                "\nPrint dialog opening: choose Save as PDF or share."
+            val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
+            pm.print("Zen Chess Improvement Report", object : PrintDocumentAdapter() {
+                override fun onLayout(
+                    oldAttributes: PrintAttributes?, newAttributes: PrintAttributes?,
+                    cancellationSignal: CancellationSignal?,
+                    callback: LayoutResultCallback?, extras: Bundle?
+                ) {
+                    val info = PrintDocumentInfo.Builder("ZenChess-Improvement-Report.pdf")
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build()
+                    callback?.onLayoutFinished(info, true)
+                }
+                override fun onWrite(
+                    pages: Array<PageRange>?, destination: ParcelFileDescriptor?,
+                    cancellationSignal: CancellationSignal?, callback: WriteResultCallback?
+                ) {
+                    try {
+                        val d = buildPdfDocument(text)
+                        FileOutputStream(destination!!.fileDescriptor).use { d.writeTo(it) }
+                        d.close()
+                        callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                    } catch (e: IOException) {
+                        callback?.onWriteFailed(e.message)
+                    }
+                }
+            }, null)
+        } catch (e: Exception) {
+            batchStatusView.text = "PDF generation failed: " + (e.message ?: "unknown error")
+        }
+    }
+
+    private fun buildBatchReport(username: String, results: List<BatchGameResult>) {
+        chessComLayout.removeAllViews()
+        val n = results.size
+        val avgAcc = results.sumOf { it.analysis.accuracy } / n
+        fun totalCount(k: String) = results.sumOf { it.analysis.counts[k] ?: 0 }
+        val blunders = totalCount("Blunder"); val mistakes = totalCount("Mistake")
+        val inaccuracies = totalCount("Inaccuracy")
+        val wins = results.count {
+            if (it.userWhite) it.game.whiteResult == "win" else it.game.blackResult == "win" }
+        val losses = results.count {
+            if (it.userWhite) it.game.blackResult == "win" else it.game.whiteResult == "win" }
+        val draws = n - wins - losses
+        addCard(chessComLayout, "♚ Batch Report: $username",
+            "Games analysed: $n   Wins $wins   Losses $losses   Draws $draws
+" +
+                "Average accuracy: $avgAcc%
+" +
+                "Per game average: ${(blunders * 10 / n) / 10.0} blunders, " +
+                "${(mistakes * 10 / n) / 10.0} mistakes, ${(inaccuracies * 10 / n) / 10.0} inaccuracies
+" +
+                "Totals: Brilliant !! ${totalCount("Brilliant")}   Excellent ! ${totalCount("Excellent")}   " +
+                "Best ★ ${totalCount("Best")}   Good ✓ ${totalCount("Good")}
+" +
+                "Inaccuracies ?! $inaccuracies   Mistakes ? $mistakes   Blunders ?? $blunders")
+        // Common mistakes among ALL games
+        val typeTotals = mutableMapOf<String, Int>()
+        for (r in results) for ((k, v) in r.analysis.detailedTypes)
+            typeTotals[k] = (typeTotals[k] ?: 0) + v
+        val sortedTypes = typeTotals.entries.sortedByDescending { it.value }
+        val maxType = sortedTypes.firstOrNull()?.value ?: 1
+        val typeText = if (sortedTypes.isEmpty())
+            "No mistakes over 100cp found. Excellent. Raise the level and play stronger opponents."
+        else sortedTypes.joinToString("
+") {
+            it.key + ": " + it.value + "  " + "█".repeat((it.value * 16 / maxType).coerceAtLeast(1))
+        }
+        addCard(chessComLayout, "⚠ Common Mistakes (All Games)", typeText +
+            (sortedTypes.firstOrNull()?.let {
+                "
+
+Your #1 repeated mistake: " + it.key + " (" + it.value + " times). Fix this first."
+            } ?: ""))
+        // Weakest phase by average loss per move
+        val phaseLoss = mutableMapOf<String, Int>(); val phaseCount = mutableMapOf<String, Int>()
+        for (r in results) {
+            for ((k, v) in r.analysis.phaseLoss) phaseLoss[k] = (phaseLoss[k] ?: 0) + v
+            for ((k, v) in r.analysis.phaseCount) phaseCount[k] = (phaseCount[k] ?: 0) + v
+        }
+        val phaseAvg = phaseCount.keys.associateWith {
+            if ((phaseCount[it] ?: 0) == 0) 0 else (phaseLoss[it] ?: 0) / (phaseCount[it] ?: 1) }
+        val weakestPhase = phaseAvg.maxByOrNull { it.value }?.key
+        val phaseText = listOf("Opening", "Middlegame", "Endgame").joinToString("
+") { ph ->
+            ph + ": avg loss " + (phaseAvg[ph] ?: 0) + "cp/move over " + (phaseCount[ph] ?: 0) + " moves" +
+                (if (ph == weakestPhase) "   ← WEAKEST" else "")
+        }
+        addCard(chessComLayout, "◐ Weakest Phase", phaseText)
+        // Missed attacks: tactic opportunities the best move had, user missed
+        val missedByName = mutableMapOf<String, Int>()
+        var missedGames = 0
+        for (r in results) {
+            var inGame = 0
+            for (e in r.analysis.entries) {
+                if (e.whiteMoved == r.userWhite && e.loss > 100 && e.best != null) {
+                    val tactic = ChessEngine.detectTactic(e.stateBefore, e.best)
+                    if (tactic != null) {
+                        missedByName[tactic] = (missedByName[tactic] ?: 0) + 1
+                        inGame++
+                    }
+                }
+            }
+            if (inGame > 0) missedGames++
+        }
+        val missedTotal = missedByName.values.sum()
+        val missedText = if (missedTotal == 0)
+            "No missed attacking tactics found. You are spotting checks, captures and threats well."
+        else "You missed $missedTotal attacking tactic(s) in $missedGames of $n games.\n" +
+            missedByName.entries.sortedByDescending { it.value }
+                .joinToString("\n") { it.key + ": missed " + it.value + " time(s)" } +
+            "\nFix: every move scan checks, captures, threats before quiet moves."
+        addCard(chessComLayout, "⚔ Missed Attacks", missedText)
+        // Lost games and why
+        val lostGames = results.filter { outcomeOf(it) == "Lost" }
+        val dateFmt0 = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val lostText = if (lostGames.isEmpty()) "No losses in these games. Keep it up."
+        else lostGames.joinToString("\n\n") { r ->
+            val opp = if (r.userWhite) r.game.blackName else r.game.whiteName
+            val d = if (r.game.endTimeSec > 0) dateFmt0.format(Date(r.game.endTimeSec * 1000)) else ""
+            "Lost vs $opp ($d, ${r.game.timeClass})\n" + lossReason(r)
+        }
+        addCard(chessComLayout, "✖ Games Lost And Why (${lostGames.size})", lostText)
+        val remember = rememberList(sortedTypes, weakestPhase)
+        prefs.edit().putString("batch_remember", remember).apply()
+        addCard(chessComLayout, "📌 Improvements To Remember", remember,
+            "Train Prioritized Puzzles") { showPage(Page.PUZZLES) }
+        addCard(chessComLayout, "📄 Personal Improvement PDF",
+            "Generate a PDF report with common mistakes, lost-game reasons, missed attacks and your remember list. Save or share it.",
+            "Generate My Improvement PDF") { generatePersonalPdf() }
+        val topType = sortedTypes.firstOrNull()?.key
+        addCard(chessComLayout, "▲ Your Improvement Plan",
+            improvementPlan(topType, weakestPhase),
+            "Train Mistake Puzzles") { showPage(Page.PUZZLES) }
+        val courseIndex = when (topType) {
+            "Opening principle" -> 0
+            "Missed tactic" -> 1
+            "Endgame technique" -> 3
+            else -> 4
+        }
+        addCard(chessComLayout, "♝ Lesson For Your #1 Mistake",
+            "Course: " + Content.courses[courseIndex].title + " - " + Content.courses[courseIndex].subtitle,
+            "Open Course Lessons") {
+            showPage(Page.LEARN)
+            showCoursePopup(courseIndex, Content.courses[courseIndex])
+        }
+        // Per-game list, tap for replay
+        val head = label("Games (tap one for move-by-move replay)", 17f, Color.parseColor("#C6FF00"), true)
+        head.setPadding(0, dp(8), 0, dp(8)); chessComLayout.addView(head)
         val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        // Dialog reference is captured after creation via a holder so buttons can dismiss it.
-        var dialogRef: AlertDialog? = null
-        games.forEach { g ->
-            val userIsWhite = g.whiteName.equals(username, ignoreCase = true)
-            val opponent = if (userIsWhite) g.blackName else g.whiteName
+        for (r in results) {
+            val opponent = if (r.userWhite) r.game.blackName else r.game.whiteName
             val outcome = when {
-                userIsWhite && g.whiteResult == "win" -> "Won"
-                !userIsWhite && g.blackResult == "win" -> "Won"
-                g.whiteResult == "win" || g.blackResult == "win" -> "Lost"
+                r.userWhite && r.game.whiteResult == "win" -> "Won"
+                !r.userWhite && r.game.blackResult == "win" -> "Won"
+                r.game.whiteResult == "win" || r.game.blackResult == "win" -> "Lost"
                 else -> "Draw"
             }
-            val date = if (g.endTimeSec > 0) dateFmt.format(Date(g.endTimeSec * 1000)) else ""
-            val text = "$date  vs $opponent  •  $outcome  •  ${g.timeClass}  •  " +
-                (if (userIsWhite) "White" else "Black")
-            val b = actionButton(text) {
-                dialogRef?.dismiss()
-                reviewChessComGame(username, g)
-            }
+            val date = if (r.game.endTimeSec > 0) dateFmt.format(Date(r.game.endTimeSec * 1000)) else ""
+            val a = r.analysis
+            val text = "$date vs $opponent - $outcome - ${r.game.timeClass}\n" +
+                "Accuracy ${a.accuracy}%  Blunders ${a.counts["Blunder"] ?: 0}  " +
+                "Mistakes ${a.counts["Mistake"] ?: 0}  Best ${a.counts["Best"] ?: 0}\n" +
+                "Mistake: " + gameTopType(r) + "\n" + gameImprovement(r) +
+                (if (outcome == "Lost") "\n" + lossReason(r) else "") +
+                "\nTap for separate game review replay"
+            val b = actionButton(text) { openBatchGameReplay(username, r) }
             b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            lp.bottomMargin = dp(6)
-            b.layoutParams = lp
-            container.addView(b)
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.bottomMargin = dp(6); b.layoutParams = lp
+            chessComLayout.addView(b)
         }
-        // Reuse custom popup but keep a dismiss handle through the Close button.
-        val outer = LinearLayout(this)
-        outer.orientation = LinearLayout.VERTICAL
-        outer.background = glass(Color.parseColor("#0D1322"), Color.parseColor("#00E5FF"), 20f)
-        outer.setPadding(dp(18), dp(16), dp(18), dp(14))
-        outer.addView(label("My Chess.com Games", 20f, Color.parseColor("#C6FF00"), true))
-        val scroll = ScrollView(this)
-        scroll.addView(container)
-        outer.addView(scroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(460)))
-        val dialog = AlertDialog.Builder(this).setView(outer).create()
-        dialogRef = dialog
-        val close = actionButton("Close", true) { dialog.dismiss() }
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        lp.topMargin = dp(12)
-        close.layoutParams = lp
-        outer.addView(close)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        if (!isFinishing) dialog.show()
+        val report = StringBuilder()
+        report.append("ZEN CHESS\nPersonal Improvement Report: $username\n")
+        report.append("Games analysed: $n  Wins $wins  Losses $losses  Draws $draws\n")
+        report.append("Average accuracy: $avgAcc%\n")
+        report.append("Blunders $blunders  Mistakes $mistakes  Inaccuracies $inaccuracies\n\n")
+        report.append("COMMON MISTAKES (ALL GAMES)\n").append(typeText).append("\n\n")
+        report.append("WEAKEST PHASE\n").append(phaseText).append("\n\n")
+        report.append("MISSED ATTACKS\n").append(missedText).append("\n\n")
+        report.append("GAMES LOST AND WHY\n").append(lostText).append("\n\n")
+        report.append("IMPROVEMENTS TO REMEMBER\n").append(remember).append("\n\n")
+        report.append("IMPROVEMENT PLAN\n").append(improvementPlan(topType, weakestPhase)).append("\n\n")
+        report.append("PER-GAME SUMMARY\n")
+        for (r in results) {
+            val opp = if (r.userWhite) r.game.blackName else r.game.whiteName
+            report.append(outcomeOf(r)).append(" vs ").append(opp)
+                .append("  accuracy ").append(r.analysis.accuracy).append("%")
+                .append("  mistake: ").append(gameTopType(r)).append("\n")
+                .append(gameImprovement(r)).append("\n")
+            if (outcomeOf(r) == "Lost") report.append(lossReason(r)).append("\n")
+            report.append("\n")
+        }
+        lastReportText = report.toString()
+        prefs.edit().putString("batch_report_text", lastReportText).apply()
+        scrollToTop()
+    }
+
+    private fun openBatchGameReplay(username: String, r: BatchGameResult) {
+        whiteBottom = r.userWhite
+        loadImportedGame(r.imported)
+        reviewEntries = r.analysis.entries
+        fun c(k: String) = r.analysis.counts[k] ?: 0
+        reviewView.text = "Chess.com game: " + r.imported.title + "
+" + r.imported.resultText +
+            "
+Your accuracy: ${r.analysis.accuracy}%   Blunders ??: ${c("Blunder")}   " +
+            "Mistakes ?: ${c("Mistake")}   Best ★: ${c("Best")}
+" +
+            "Replay with Prev / Next under the board. Cyan arrow = best move.
+
+" + r.analysis.moveText
+        showPage(Page.REVIEW)
+        if (r.analysis.entries.isNotEmpty()) showReviewReplay(0)
     }
 
     private fun reviewChessComGame(username: String, g: ChessComGame) {
@@ -1936,15 +2646,16 @@ class MainActivity : Activity() {
         Content.courses.forEach { total += it.lessons.size }
         val completed = done.size
         val intro = label(
-            "Free grandmaster courses. Progress: $completed / $total lessons.\n" +
-                "Tap a course title for its overview. Tap a lesson to read the full explanation, then play the move on the board.",
+            "Free grandmaster courses. Progress: $completed / $total lessons.  " + barText(completed, total) + "\n" +
+                "Tap a lesson: it opens on its own page with clear sections. Read, then play the move on the board.\n" +
+                "For theory chapters, open Techniques & Knowledge from Home.",
             14f, Color.parseColor("#E8F0FF")
         )
         intro.setPadding(0, 0, 0, dp(10))
         coursesLayout.addView(intro)
         val current = currentLesson
         if (current != null) {
-            val readBtn = actionButton("Read Current Lesson Explanation", true) {
+            val readBtn = actionButton("Open Current Lesson Page", true) {
                 showLessonPopup(currentCourseIndex, currentLessonIndex, current)
             }
             val lp = LinearLayout.LayoutParams(
@@ -1989,7 +2700,7 @@ class MainActivity : Activity() {
                 coursesLayout.addView(b)
             }
         }
-        val back = actionButton("Back To Game", true) { backToGame() }
+        val back = actionButton("♜ Techniques & Knowledge", true) { buildTechniques(); showPage(Page.TECHNIQUES) }
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
@@ -2032,13 +2743,9 @@ class MainActivity : Activity() {
     }
 
     private fun showLessonPopup(courseIndex: Int, lessonIndex: Int, lesson: Lesson) {
-        val course = Content.courses[courseIndex]
-        showPopup(
-            lesson.title, lessonBody(course, lesson), "Play The Move",
-            { scrollToTop() },
-            "Back To Courses", { showTab(Tab.COURSES) },
-            bodyHeightDp = 460
-        )
+        // v4: lesson is its own clear page, not a popup.
+        buildLessonPage(courseIndex, lessonIndex, lesson)
+        showPage(Page.LESSON)
     }
 
     private fun openLesson(courseIndex: Int, lessonIndex: Int, lesson: Lesson) {
@@ -2053,9 +2760,10 @@ class MainActivity : Activity() {
         lastMove = null
         hintMove = null
         selectedSquare = -1
-        setStatus(lesson.title + ": read the explanation, then play the move.")
+        setStatus(lesson.title + ": read the lesson page below, then play the move on the board.")
         refresh()
-        showLessonPopup(courseIndex, lessonIndex, lesson)
+        buildLessonPage(courseIndex, lessonIndex, lesson)
+        showPage(Page.LESSON)
     }
 
     private fun nextLessonAfter(courseIndex: Int, lessonIndex: Int): Triple<Int, Int, Lesson>? {

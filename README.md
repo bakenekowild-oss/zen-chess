@@ -47,16 +47,16 @@ Epic chess app. English interface. No API key. Engine, courses and puzzles run o
 
 ## Build the APK (GitHub Actions)
 1. Create a new GitHub repository named `zen-chess` (public or private, empty).
-2. Download `Zen Chess app v3.zip` on the phone.
+2. Download `Zen Chess app v4.zip` on the phone.
 3. In Termux, run one command at a time:
 
 ```
 cd ~
 git clone https://github.com/bakenekowild-oss/zen-chess.git
 cd ~/zen-chess
-unzip -o ~/storage/downloads/"Zen Chess app v3.zip"
+unzip -o ~/storage/downloads/"Zen Chess app v4.zip"
 git add -A
-git commit -m "Zen Chess v3 course popups and import review"
+git commit -m "Zen Chess v4 separate pages batch analysis"
 git push
 ```
 
@@ -76,3 +76,24 @@ git push
 - Hint and review always use full-depth best moves. Only the AI opponent is weakened by level.
 - No data leaves the phone, except the Chess.com username you type, sent only to
   api.chess.com to fetch your public games. No password is ever asked or stored.
+
+## v4: Separate pages + Chess.com batch analysis
+- Separate clear pages with top navigation: Home, Play, Learn (Courses),
+  Lesson page (What/Why, Key Ideas, Plan, Mistakes, Example, Task; Prev/Next),
+  Techniques & Knowledge (8 grandmaster chapters readable in-app),
+  Puzzles, Review, Chess.com Batch Analysis, Profile & Progress.
+  Board shows only on Play / Lesson / Puzzles / Review pages.
+- Chess.com: enter username once (password never needed), tap Analyse All Games.
+  Latest 30 games (latest 2 months, public API) are analysed automatically with
+  progress bar and Cancel. Report shows average accuracy, blunders/mistakes per
+  game, common mistakes among ALL games, weakest phase, missed attacks
+  (tactic name + in how many games), games lost and why (turning point move),
+  improvements-to-remember checklist, improvement plan with linked lessons.
+- Each game row shows its mistake type and needs-improvement note; tap a game
+  for its separate move-by-move review replay (symbols, best-move arrow,
+  explanation, 10-step plan).
+- Generate My Improvement PDF: saves ZenChess-Improvement-Report.pdf in app
+  storage and opens the Android print dialog to save/share as PDF.
+- Next puzzles are prioritized: most frequent mistake type first, then biggest loss.
+- Grandmaster course PDF regenerated clearer: contents, 8 chapters, all 38
+  lessons with full explanations (32 pages).
