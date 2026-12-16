@@ -116,3 +116,16 @@ git push
 - Zen Insights: strongest/weakest format, colour leak, opening leak,
   accuracy direction, blunder rate - exact fixes, better than Chess.com stats.
 - versionCode 7 / versionName 5.0. Install over v4.2, do not uninstall.
+
+## v5.1: Progressive per-game batch reports
+- During the latest-100 Chess.com batch analysis, each game's individual
+  report card appears immediately when that game finishes: game 1, then 2,
+  then 3 (opponent/date/result/accuracy/blunders/mistakes/worst move/best
+  move/needs improvement).
+- Running summary updates live after every game: analysed count, W/L/D,
+  average accuracy, blunders/mistakes, common mistakes so far.
+- Tap any finished game to open its move-by-move review while the remaining
+  games keep analysing in the background. 10-Step Plan needs the engine, so
+  it works after the batch finishes or is cancelled.
+- Cancel keeps all finished game reports and builds the partial report.
+- versionCode 8 / versionName 5.1. Install over v5, do not uninstall.

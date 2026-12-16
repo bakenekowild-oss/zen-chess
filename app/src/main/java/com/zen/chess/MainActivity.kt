@@ -149,6 +149,9 @@ class MainActivity : Activity() {
     private lateinit var chessComUserEdit: EditText
     private lateinit var batchProgress: ProgressBar
     private lateinit var batchStatusView: TextView
+    // v5.1: live progressive batch report (updated after every game)
+    private var liveSummaryView: TextView? = null
+    private var liveGamesLayout: LinearLayout? = null
     private lateinit var profilePanel: LinearLayout
     private lateinit var profileLayout: LinearLayout
     private lateinit var statsPanel: LinearLayout
@@ -422,8 +425,9 @@ class MainActivity : Activity() {
         chessComPanel = panel()
         val ccInfo = label(
             "Enter your Chess.com username once. Password is NEVER needed.\n" +
-                "Tap Analyse All Games: the app fetches your latest 100 games and analyses EVERY game automatically (about 10-15 minutes, keep phone charging; Cancel gives a partial report), " +
-                "then shows your common mistakes and improvement plan.",
+                "Tap Analyse All Games: the app fetches your latest 100 games and analyses EVERY game automatically (about 10-15 minutes, keep phone charging; Cancel gives a partial report). " +
+                "Each game's report appears below as soon as that game finishes - game 1, then 2, then 3 - with a live running summary. " +
+                "Tap any finished game to review it while the rest keep analysing in the background.",
             14f, Color.parseColor("#E8F0FF"))
         ccInfo.setPadding(0, 0, 0, dp(10)); chessComPanel.addView(ccInfo)
         chessComUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
@@ -435,7 +439,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
         ccRow.addView(actionButton("Cancel") {
             batchCancelled = true
-            batchStatusView.text = "Cancelling after current game..."
+            batchStatusView.text = "Cancelling after current game... Finished game reports below are kept."
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         chessComPanel.addView(ccRow)
         batchProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
@@ -1509,7 +1513,14 @@ class MainActivity : Activity() {
     }
 
     private fun showReviewPlan() {
-        if (!reviewReplayActive || reviewIndex < 0 || thinking) return
+        if (!reviewReplayActive || reviewIndex < 0) return
+        if (batchRunning) {
+            // Engine is busy with the batch (single engine thread). Replay viewing
+            // works now; the deep 10-step plan needs the engine, so it waits.
+            setStatus("Batch analysis is running in the background. 10-Step Plan will work after it finishes or you cancel it on the Chess.com page.")
+            return
+        }
+        if (thinking) return
         val e = reviewEntries[reviewIndex]
         if (e.plan != null) {
             showPopup("10-Step Plan", "Best line from before " + e.san + ":\n\n" + e.plan +
@@ -2148,7 +2159,7 @@ class MainActivity : Activity() {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 20000
-        conn.setRequestProperty("User-Agent", "ZenChess/5.0 (Android; contact: app user)")
+        conn.setRequestProperty("User-Agent", "ZenChess/5.1 (Android; contact: app user)")
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
@@ -2186,6 +2197,22 @@ class MainActivity : Activity() {
         thinking = true
         showPage(Page.CHESSCOM)
         chessComLayout.removeAllViews()
+        // v5.1: live area - running summary on top, one report card per finished game below.
+        val liveHead = label("Live Game Reports", 17f, Color.parseColor("#C6FF00"), true)
+        liveHead.setPadding(0, dp(8), 0, dp(8)); chessComLayout.addView(liveHead)
+        val summary = label(
+            "Fetching games... Each game's report will appear here as soon as it is analysed: game 1, then 2, then 3.",
+            14f, Color.parseColor("#E8F0FF"))
+        summary.background = glass(Color.parseColor("#101A30"), Color.parseColor("#2E4A6B"), 16f)
+        summary.setPadding(dp(14), dp(12), dp(14), dp(12))
+        val summaryLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        summaryLp.bottomMargin = dp(10); summary.layoutParams = summaryLp
+        chessComLayout.addView(summary)
+        liveSummaryView = summary
+        val gamesBox = LinearLayout(this); gamesBox.orientation = LinearLayout.VERTICAL
+        chessComLayout.addView(gamesBox)
+        liveGamesLayout = gamesBox
         batchProgress.progress = 5
         batchStatusView.text = "Fetching latest games for $username from Chess.com public API..."
         refresh()
@@ -2243,7 +2270,20 @@ class MainActivity : Activity() {
                         analyseWhite = userWhite, analyseBoth = false,
                         timeMsPerMove = 110L, shouldContinue = { !batchCancelled })
                     if (a == null) break
-                    results.add(BatchGameResult(g, imported, userWhite, a))
+                    val result = BatchGameResult(g, imported, userWhite, a)
+                    results.add(result)
+                    // v5.1: show this game's report immediately, update running aggregate.
+                    val snapshot = ArrayList(results)
+                    val doneCount = snapshot.size
+                    val totalCount = top.size
+                    handler.post {
+                        appendLiveGameReport(username, result, doneCount, totalCount)
+                        updateLiveSummary(snapshot, totalCount)
+                        batchProgress.progress = 10 + (doneCount * 85 / totalCount.coerceAtLeast(1))
+                        batchStatusView.text = "Game $doneCount of $totalCount report ready below. " +
+                            "Tap it to review now; analysis continues in the background." +
+                            (if (batchCancelled) "\nCancelling after current game..." else "")
+                    }
                 }
                 val wasCancelled = batchCancelled
                 handler.post {
@@ -2274,6 +2314,61 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    // v5.1: one report card appended the moment a game finishes analysing.
+    private fun appendLiveGameReport(username: String, r: BatchGameResult, done: Int, total: Int) {
+        val box = liveGamesLayout ?: return
+        val opponent = if (r.userWhite) r.game.blackName else r.game.whiteName
+        val oppRating = if (r.userWhite) r.game.blackRating else r.game.whiteRating
+        val outcome = outcomeOf(r)
+        val date = if (r.game.endTimeSec > 0)
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(r.game.endTimeSec * 1000)) else ""
+        val a = r.analysis
+        val worst = worstUserEntry(r)
+        val worstText = if (worst == null) "Worst move: none analysed."
+        else "Worst move: " + worst.moveNumber + (if (worst.whiteMoved) ". " else "... ") +
+            worst.san + " " + worst.symbol + " (loss " + worst.loss + "cp), best was " + worst.bestSan + "."
+        val text = "Game $done of $total report ready\n" +
+            "$date vs $opponent" + (if (oppRating > 0) " ($oppRating)" else "") +
+            " - $outcome - ${r.game.timeClass} - you played " + (if (r.userWhite) "White" else "Black") + "\n" +
+            "Accuracy ${a.accuracy}%  Blunders ${a.counts["Blunder"] ?: 0}  " +
+            "Mistakes ${a.counts["Mistake"] ?: 0}  Inaccuracies ${a.counts["Inaccuracy"] ?: 0}  " +
+            "Best ${a.counts["Best"] ?: 0}\n" +
+            "Mistake: " + gameTopType(r) + "\n" + worstText + "\n" + gameImprovement(r) +
+            (if (outcome == "Lost") "\n" + lossReason(r) else "") +
+            "\nTap to review this game now (analysis continues in background)"
+        val b = actionButton(text) { openBatchGameReplay(username, r) }
+        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.bottomMargin = dp(6); b.layoutParams = lp
+        box.addView(b)
+    }
+
+    // v5.1: running aggregate over games finished so far, refreshed after each game.
+    private fun updateLiveSummary(results: List<BatchGameResult>, total: Int) {
+        val view = liveSummaryView ?: return
+        val n = results.size
+        if (n == 0) return
+        val avgAcc = results.sumOf { it.analysis.accuracy } / n
+        val wins = results.count { outcomeOf(it) == "Won" }
+        val losses = results.count { outcomeOf(it) == "Lost" }
+        val draws = n - wins - losses
+        val blunders = results.sumOf { it.analysis.counts["Blunder"] ?: 0 }
+        val mistakes = results.sumOf { it.analysis.counts["Mistake"] ?: 0 }
+        val typeTotals = mutableMapOf<String, Int>()
+        for (r in results) for ((k, v) in r.analysis.detailedTypes)
+            typeTotals[k] = (typeTotals[k] ?: 0) + v
+        val topTypes = typeTotals.entries.sortedByDescending { it.value }.take(3)
+        val common = if (topTypes.isEmpty()) "Common mistakes so far: none over 100cp yet."
+        else "Common mistakes so far: " + topTypes.joinToString(", ") { it.key + " x" + it.value } + "."
+        view.text = "Analysed $n of $total games so far\n" +
+            "Wins $wins   Losses $losses   Draws $draws   Average accuracy $avgAcc%\n" +
+            "Blunders $blunders   Mistakes $mistakes   " +
+            "(${(blunders * 10 / n) / 10.0} blunders/game)\n" + common + "\n" +
+            "Full common-mistakes report, improvement plan and PDF come when all games finish. " +
+            "Tap any finished game below to review it now."
     }
 
     private fun saveBatchMistakes(results: List<BatchGameResult>) {
@@ -2456,6 +2551,8 @@ class MainActivity : Activity() {
     }
 
     private fun buildBatchReport(username: String, results: List<BatchGameResult>) {
+        // Final report replaces the live list; completed games stay listed below.
+        liveSummaryView = null; liveGamesLayout = null
         chessComLayout.removeAllViews()
         val n = results.size
         val avgAcc = results.sumOf { it.analysis.accuracy } / n
@@ -2611,18 +2708,26 @@ class MainActivity : Activity() {
         lastReportText = report.toString()
         prefs.edit().putString("batch_report_text", lastReportText).apply()
         saveAnalysedStats(username, results)
-        scrollToTop()
+        // Do not yank the user out of a game replay they opened during the batch.
+        if (page == Page.CHESSCOM) scrollToTop()
     }
 
     private fun openBatchGameReplay(username: String, r: BatchGameResult) {
         whiteBottom = r.userWhite
         loadImportedGame(r.imported)
+        // v5.1: batch may still be running on the engine thread; keep the busy
+        // flag so other engine actions wait, while replay viewing works now.
+        if (batchRunning) thinking = true
         reviewEntries = r.analysis.entries
         fun c(k: String) = r.analysis.counts[k] ?: 0
         reviewView.text = "Chess.com game: " + r.imported.title + "\n" + r.imported.resultText +
             "\nYour accuracy: ${r.analysis.accuracy}%   Blunders ??: ${c("Blunder")}   " +
             "Mistakes ?: ${c("Mistake")}   Best ★: ${c("Best")}\n" +
-            "Replay with Prev / Next under the board. Cyan arrow = best move.\n\n" + r.analysis.moveText
+            "Replay with Prev / Next under the board. Cyan arrow = best move.\n" +
+            (if (batchRunning)
+                "Batch analysis continues in the background. 10-Step Plan works after it finishes or you cancel it.\n"
+            else "") +
+            "\n" + r.analysis.moveText
         showPage(Page.REVIEW)
         if (r.analysis.entries.isNotEmpty()) showReviewReplay(0)
     }
