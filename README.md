@@ -129,3 +129,32 @@ git push
   it works after the batch finishes or is cancelled.
 - Cancel keeps all finished game reports and builds the partial report.
 - versionCode 8 / versionName 5.1. Install over v5, do not uninstall.
+
+## v6: Coach redesign, playable puzzles, stronger engine
+- Bottom navigation: Home / Train / Play / Analyse / Profile. Own Zen design,
+  training-coach layout (no third-party assets, branding or code copied).
+- Puzzles are fully playable on the board: tap piece -> legal-move dots -> tap
+  target, or drag the piece. Correct/wrong feedback, opponent reply move in
+  multi-move puzzles, then find the next best move. Hint, Solution, Retry.
+  Puzzles run on their own thread, so they stay playable while Chess.com batch
+  analysis runs in the background.
+- Spot Puzzles: after each analysed game (1, 2, 3...) in the 100-game batch,
+  the live report card has a "Spot Puzzles" button with playable puzzles from
+  that game's mistakes/misses, on the spot, while analysis continues.
+- Train hub: Puzzle Trainer by weakness, Blunder Preventer (your biggest
+  blunders), Endgame Trainer, Puzzle Rush (3 minutes, best score saved),
+  Advantage Conversion, courses, techniques.
+- Analyse hub: AI Coach summary from your real analysis data, game review,
+  Chess.com batch, all-time stats, Opening Explorer/repertoire from your own
+  games, Opponent Scouting (most faced, score, nemesis).
+- Engine strengthened toward Stockfish level as far as free/offline allows:
+  iterative deepening (Grandmaster level 4s, hint 3.5s), transposition table
+  with depth-preferred replacement, null-move pruning, log-formula late move
+  reductions, futility + SEE pruning in quiescence, countermove + history
+  gravity ordering, tighter aspiration windows, positional eval (mobility,
+  king safety/pawn shield, pawn structure, rook open files/7th rank, knight
+  outposts, centre), 32-line opening book, endgame knowledge (Lucena/Philidor,
+  opposition, mate drive). Honest limit: this does NOT equal Stockfish, whose
+  NNUE network and years of tuning are far stronger. Integrating the real
+  Stockfish binary is legally possible under GPLv3 (with licence/source
+  obligations and a native build per CPU architecture); it is not bundled here.

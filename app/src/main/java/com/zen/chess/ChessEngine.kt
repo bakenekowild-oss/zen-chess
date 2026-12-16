@@ -442,6 +442,7 @@ object ChessEngine {
             // Bishop pair
             score += if (p > 0) v else -v
         }
+        score += positionalEval(s, endgame)
         val whiteBishops = s.board.count { it == BISHOP }
         val blackBishops = s.board.count { it == -BISHOP }
         if (whiteBishops >= 2) score += 30
@@ -465,6 +466,119 @@ object ChessEngine {
         // Lucena/Philidor patterns, king opposition.
         if (endgame) {
             score += endgameKnowledge(s)
+        }
+        return score
+    }
+
+    /**
+     * v6 positional evaluation (White perspective): mobility, king safety,
+     * pawn structure, rook files, knight outposts, centre control.
+     * Hand-crafted terms in the Stockfish classical-eval spirit; not NNUE.
+     */
+    private fun positionalEval(s: ChessState, endgame: Boolean): Int {
+        var score = 0
+        val b = s.board
+        // Pawn file counts for structure + rook files.
+        val whitePawnsOnFile = IntArray(8)
+        val blackPawnsOnFile = IntArray(8)
+        for (i in 0..63) {
+            if (b[i] == PAWN) whitePawnsOnFile[i % 8]++
+            if (b[i] == -PAWN) blackPawnsOnFile[i % 8]++
+        }
+        for (i in 0..63) {
+            val piece = b[i]
+            if (piece == 0) continue
+            val white = piece > 0
+            val sign = if (white) 1 else -1
+            val t = abs(piece)
+            val file = i % 8
+            val rank = i / 8
+            when (t) {
+                PAWN -> {
+                    val own = if (white) whitePawnsOnFile else blackPawnsOnFile
+                    val enemy = if (white) blackPawnsOnFile else whitePawnsOnFile
+                    if (own[file] > 1) score -= sign * 12 // doubled
+                    val left = if (file > 0) own[file - 1] else 0
+                    val right = if (file < 7) own[file + 1] else 0
+                    if (left + right == 0) score -= sign * 14 // isolated
+                    // Supported pawn (defended by another pawn).
+                    val backRank = if (white) rank - 1 else rank + 1
+                    if (backRank in 0..7) {
+                        for (df in intArrayOf(-1, 1)) {
+                            val nf = file + df
+                            if (nf in 0..7 && b[backRank * 8 + nf] == piece) score += sign * 8
+                        }
+                    }
+                    // Centre pawns.
+                    if (file in 3..4 && rank in 3..4) score += sign * 10
+                    if (enemy[file] == 0 && left + right > 0) score += sign * 5 // half-open lever
+                }
+                KNIGHT, BISHOP -> {
+                    // Mobility: attacked squares, small weight.
+                    val mob = attacksFrom(s, i).size
+                    score += sign * mob * if (t == KNIGHT) 4 else 3
+                    // Knight outpost: advanced, pawn-supported, no enemy pawn can chase it.
+                    if (t == KNIGHT) {
+                        val advance = if (white) rank else 7 - rank
+                        if (advance >= 3) {
+                            val backRank = if (white) rank - 1 else rank + 1
+                            var supported = false
+                            if (backRank in 0..7) for (df in intArrayOf(-1, 1)) {
+                                val nf = file + df
+                                if (nf in 0..7 && b[backRank * 8 + nf] == (if (white) PAWN else -PAWN)) supported = true
+                            }
+                            var chaseable = false
+                            for (df in intArrayOf(-1, 1)) {
+                                val nf = file + df
+                                if (nf !in 0..7) continue
+                                for (r in 0..7) {
+                                    if (b[r * 8 + nf] == (if (white) -PAWN else PAWN) &&
+                                        (if (white) r > rank else r < rank)) chaseable = true
+                                }
+                            }
+                            if (supported && !chaseable) score += sign * 28
+                        }
+                    }
+                }
+                ROOK -> {
+                    val own = if (white) whitePawnsOnFile[file] else blackPawnsOnFile[file]
+                    val enemy = if (white) blackPawnsOnFile[file] else whitePawnsOnFile[file]
+                    if (own == 0 && enemy == 0) score += sign * 22 // open file
+                    else if (own == 0) score += sign * 12 // semi-open file
+                    val seventh = if (white) rank == 6 else rank == 1
+                    if (seventh) score += sign * 24 // rook on 7th
+                }
+                QUEEN -> {
+                    if (!endgame) {
+                        val advance = if (white) rank else 7 - rank
+                        if (advance >= 4) score -= sign * 8 // early queen raid penalty
+                    }
+                }
+                KING -> {
+                    if (!endgame) {
+                        // Pawn shield in front of king.
+                        val shieldRank = if (white) rank + 1 else rank - 1
+                        var shield = 0
+                        if (shieldRank in 0..7) for (df in -1..1) {
+                            val nf = file + df
+                            if (nf in 0..7 && b[shieldRank * 8 + nf] == (if (white) PAWN else -PAWN)) shield++
+                        }
+                        score += sign * shield * 14
+                        // Open file next to king is dangerous.
+                        val own = if (white) whitePawnsOnFile[file] else blackPawnsOnFile[file]
+                        if (own == 0) score -= sign * 18
+                        // Enemy attackers near king zone.
+                        var attackers = 0
+                        for (j in 0..63) {
+                            val q = b[j]
+                            if (q == 0 || (q > 0) == white || abs(q) == PAWN || abs(q) == KING) continue
+                            val df = abs(j % 8 - file); val dr = abs(j / 8 - rank)
+                            if (df <= 2 && dr <= 2) attackers++
+                        }
+                        score -= sign * attackers * attackers * 6
+                    }
+                }
+            }
         }
         return score
     }
@@ -555,6 +669,7 @@ object ChessEngine {
     private val tt = HashMap<Long, TTEntry>(1 shl 16)
     private val killers = Array(128) { arrayOfNulls<Move>(2) }
     private val history = Array(64) { IntArray(64) }
+    private val counterMoves = Array(64) { arrayOfNulls<Move>(64) }
     private var nodes: Long = 0
     private var deadlineMs: Long = Long.MAX_VALUE
     private var contemptCp: Int = 0
@@ -590,7 +705,7 @@ object ChessEngine {
     }
 
     private fun checkTime() {
-        if (nodes and 2047L == 0L && System.currentTimeMillis() >= deadlineMs) throw SearchAbort()
+        if (nodes and 1023L == 0L && System.currentTimeMillis() >= deadlineMs) throw SearchAbort()
     }
 
     private fun drawScore(): Int = -contemptCp
@@ -602,7 +717,7 @@ object ChessEngine {
         return false
     }
 
-    private fun ordered(s: ChessState, moves: List<Move>, ttMove: Move?, ply: Int): List<Move> =
+    private fun ordered(s: ChessState, moves: List<Move>, ttMove: Move?, ply: Int, prevMove: Move? = null): List<Move> =
         moves.sortedByDescending { m ->
             var sc = 0
             if (ttMove != null && m.from == ttMove.from && m.to == ttMove.to && m.promo == ttMove.promo) sc += 1_000_000
@@ -614,9 +729,45 @@ object ChessEngine {
                 if (k[0] != null && m.from == k[0]!!.from && m.to == k[0]!!.to) sc += 80_000
                 else if (k[1] != null && m.from == k[1]!!.from && m.to == k[1]!!.to) sc += 70_000
             }
+            if (prevMove != null) {
+                val cm = counterMoves[prevMove.from][prevMove.to]
+                if (cm != null && m.from == cm.from && m.to == cm.to) sc += 65_000
+            }
             sc += min(history[m.from][m.to], 60_000)
             sc
         }
+
+    /** Static exchange evaluation: net material outcome of captures on m.to. */
+    private fun see(s: ChessState, m: Move): Int {
+        val target = abs(s.board[m.to])
+        if (target == 0 && m.flags and 2 == 0) return 0
+        var gain = if (m.flags and 2 != 0) VALUES[PAWN] else VALUES[target]
+        var state = makeMove(s, m)
+        var attackerValue = VALUES[abs(state.board[m.to])]
+        var sideWhite = state.whiteToMove
+        var sign = -1
+        while (true) {
+            // Least valuable attacker of side to move on m.to.
+            var bestFrom = -1
+            var bestVal = Int.MAX_VALUE
+            for (lm in legalMoves(state)) {
+                if (lm.to == m.to && VALUES[abs(state.board[lm.from])] < bestVal) {
+                    bestVal = VALUES[abs(state.board[lm.from])]
+                    bestFrom = lm.from
+                }
+            }
+            if (bestFrom < 0) break
+            val recapture = legalMoves(state).first { it.from == bestFrom && it.to == m.to }
+            gain += sign * attackerValue
+            if (sign < 0 && gain < 0) break
+            attackerValue = bestVal
+            state = makeMove(state, recapture)
+            sideWhite = state.whiteToMove
+            sign = -sign
+            if (abs(gain) > 2000) break
+        }
+        return gain
+    }
 
     /** Quiescence: captures/promotions (all evasions in check), delta pruning. Side-relative score. */
     private fun qsearch(s: ChessState, alphaIn: Int, beta: Int, ply: Int): Int {
@@ -639,6 +790,8 @@ object ChessEngine {
         var best = if (inChk) -MATE - 1000 else standPat
         for (m in ordered(s, moves, null, ply)) {
             if (!inChk) {
+                // SEE pruning: a capture that loses material by force rarely helps.
+                if (s.board[m.to] != 0 && m.promo == 0 && VALUES[abs(s.board[m.from])] > VALUES[abs(s.board[m.to])] + 60 && see(s, m) < -60) continue
                 // Delta pruning: even winning the piece cannot raise alpha.
                 val gain = VALUES[abs(s.board[m.to])] + if (m.promo != 0) VALUES[m.promo] else 0
                 if (standPat + gain + 200 < alpha) continue
@@ -652,7 +805,7 @@ object ChessEngine {
     }
 
     /** Negamax alpha-beta. Returns score relative to side to move. */
-    private fun negamax(s: ChessState, depthIn: Int, alphaIn: Int, betaIn: Int, ply: Int, allowNull: Boolean): Int {
+    private fun negamax(s: ChessState, depthIn: Int, alphaIn: Int, betaIn: Int, ply: Int, allowNull: Boolean, prevMove: Move? = null): Int {
         nodes++
         checkTime()
         if (ply > 0 && (s.halfmove >= 100 || insufficientMaterial(s))) return drawScore()
@@ -686,7 +839,7 @@ object ChessEngine {
             nullState.whiteToMove = !s.whiteToMove
             nullState.epSquare = -1
             val r = 2 + depth / 4
-            val nullScore = -negamax(nullState, depth - 1 - r, -beta, -beta + 1, ply + 1, false)
+            val nullScore = -negamax(nullState, depth - 1 - r, -beta, -beta + 1, ply + 1, false, null)
             if (nullScore >= beta && abs(nullScore) < MATE - 1000) return beta
         }
 
@@ -697,22 +850,29 @@ object ChessEngine {
         var bestMove: Move? = null
         var flag = 2 // upper bound until proven otherwise
         var moveIndex = 0
-        for (m in ordered(s, moves, ttMove, ply)) {
+        for (m in ordered(s, moves, ttMove, ply, prevMove)) {
             val next = makeMove(s, m)
             val isCapture = s.board[m.to] != 0 || m.flags and 2 != 0
             val givesCheck = inCheck(next, next.whiteToMove)
+            // Futility pruning: quiet move at shallow depth cannot raise alpha.
+            if (depth <= 2 && moveIndex > 0 && !isCapture && m.promo == 0 && !inChk && !givesCheck &&
+                abs(alpha) < MATE - 1000) {
+                val staticEval = if (s.whiteToMove) evaluate(s) else -evaluate(s)
+                if (staticEval + 120 * depth <= alpha) { moveIndex++; continue }
+            }
             var v: Int
             // Late move reductions for quiet late moves, with re-search.
             if (moveIndex >= 3 && depth >= 3 && !isCapture && m.promo == 0 && !inChk && !givesCheck) {
-                val reduction = if (moveIndex >= 6) 2 else 1
-                v = -negamax(next, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, true)
-                if (v > alpha) v = -negamax(next, depth - 1, -beta, -alpha, ply + 1, true)
+                val reduction = (1 + kotlin.math.ln(depth.toDouble()) *
+                    kotlin.math.ln(moveIndex.toDouble()) / 2.2).toInt().coerceIn(1, depth - 1)
+                v = -negamax(next, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, true, m)
+                if (v > alpha) v = -negamax(next, depth - 1, -beta, -alpha, ply + 1, true, m)
             } else if (moveIndex == 0) {
-                v = -negamax(next, depth - 1, -beta, -alpha, ply + 1, true)
+                v = -negamax(next, depth - 1, -beta, -alpha, ply + 1, true, m)
             } else {
                 // Principal variation search: null window first.
-                v = -negamax(next, depth - 1, -alpha - 1, -alpha, ply + 1, true)
-                if (v > alpha && v < beta) v = -negamax(next, depth - 1, -beta, -alpha, ply + 1, true)
+                v = -negamax(next, depth - 1, -alpha - 1, -alpha, ply + 1, true, m)
+                if (v > alpha && v < beta) v = -negamax(next, depth - 1, -beta, -alpha, ply + 1, true, m)
             }
             if (v > best) { best = v; bestMove = m }
             if (v > alpha) {
@@ -727,14 +887,18 @@ object ChessEngine {
                         k[1] = k[0]
                         k[0] = m
                     }
-                    history[m.from][m.to] += depth * depth
+                    // History with gravity so old bonuses decay.
+                    val bonus = depth * depth
+                    history[m.from][m.to] += bonus - history[m.from][m.to] * bonus / 16384
+                    if (prevMove != null) counterMoves[prevMove.from][prevMove.to] = m
                 }
                 break
             }
             moveIndex++
         }
-        if (tt.size > 400_000) tt.clear()
-        tt[key] = TTEntry(depth, best, flag, bestMove)
+        if (tt.size > 700_000) tt.clear()
+        val old = tt[key]
+        if (old == null || depth >= old.depth - 1) tt[key] = TTEntry(depth, best, flag, bestMove)
         return best
     }
 
@@ -801,15 +965,15 @@ object ChessEngine {
                 var alpha = -MATE - 1000
                 var beta = MATE + 1000
                 if (depth >= 4) {
-                    alpha = bestScoreRel - 60
-                    beta = bestScoreRel + 60
+                    alpha = bestScoreRel - 35
+                    beta = bestScoreRel + 35
                 }
                 var result = rootSearch(s, depth, alpha, beta)
                 // Aspiration fail: widen and re-search same depth.
                 var widen = 0
                 while ((result.first <= alpha || result.first >= beta) && widen < 3) {
                     widen++
-                    val window = 60 * (1 shl widen) + 100
+                    val window = 35 * (1 shl widen) + 80
                     alpha = if (result.first <= alpha) result.first - window else alpha
                     beta = if (result.first >= beta) result.first + window else beta
                     if (widen == 3) { alpha = -MATE - 1000; beta = MATE + 1000 }
@@ -909,7 +1073,30 @@ object ChessEngine {
         "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5",
         // English / Catalan flavour
         "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5",
-        "d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7 g1f3 e8g8"
+        "d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7 g1f3 e8g8",
+        // Scotch / Vienna / Petrov / Scandinavian
+        "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 b1c3 f8b4 d4c6 b7c6",
+        "e2e4 e7e5 b1c3 g8f6 f2f4 d7d5 f4e5 f6e4 g1f3 f8e7",
+        "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5",
+        "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c7c6",
+        // Pirc / Modern / Dutch
+        "e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 f2f4 f8g7 g1f3 e8g8",
+        "e2e4 g7g6 d2d4 f8g7 b1c3 d7d6 f2f4 g8f6 g1f3 e8g8",
+        "d2d4 f7f5 g2g3 g8f6 f1g2 e7e6 c2c4 d7d5 g1f3 c7c6",
+        // Slav / Nimzo-Indian / Grunfeld / Benoni
+        "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5",
+        "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5",
+        "d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5 e2e4 d5c3",
+        "d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6d5 c4d5 d7d6",
+        // Reti / Colle / Trompowsky / English reversed
+        "g1f3 d7d5 c2c4 e7e6 g2g3 g8f6 f1g2 f8e7 e1g1 e8g8",
+        "d2d4 d7d5 g1f3 g8f6 e2e3 e7e6 f1d3 c7c5 c2c3 b8c6",
+        "d2d4 g8f6 c1g5 e7e6 e2e4 h7h6 g5f6 d8f6 b1c3 d7d6",
+        "c2c4 c7c5 g1f3 g8f6 b1c3 d7d5 c4d5 f6d5 g2g3 b8c6",
+        // Italian Evans / Fried Liver avoidance, Sicilian Alapin, French Advance
+        "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b4 c2c3 b4a5 d2d4 e5d4",
+        "e2e4 c7c5 c2c3 g8f6 e4e5 f6d5 d2d4 c5d4 g1f3 b8c6",
+        "e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6"
     )
 
     private val book: Map<Long, List<String>> by lazy {
