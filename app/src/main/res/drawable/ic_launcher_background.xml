@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Zen Chess v8: premium navy field, emerald diagonal glow, gold ring -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#07111F"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+    <path
+        android:fillColor="#0B2E2A"
+        android:pathData="M0,78 L108,28 L108,108 L0,108 Z" />
+    <path
+        android:fillColor="#10233B"
+        android:pathData="M0,0 L108,0 L108,34 L0,84 Z" />
+    <path
+        android:strokeColor="#E3B341"
+        android:strokeWidth="2.4"
+        android:fillColor="#00000000"
+        android:pathData="M54,13 a41,41 0 1,0 0.1,0" />
+    <path
+        android:strokeColor="#10B981"
+        android:strokeWidth="1.2"
+        android:fillColor="#00000000"
+        android:pathData="M54,18 a36,36 0 1,0 0.1,0" />
+    <path
+        android:fillColor="#E3B341"
+        android:pathData="M20,26 l1.8,4.2 L26,32 l-4.2,1.8 L20,38 l-1.8,-4.2 L14,32 l4.2,-1.8 Z" />
+    <path
+        android:fillColor="#6EE7B7"
+        android:pathData="M88,70 l1.4,3.2 L92.6,74.6 l-3.2,1.4 L88,79.2 l-1.4,-3.2 L83.4,74.6 l3.2,-1.4 Z" />
+</vector>

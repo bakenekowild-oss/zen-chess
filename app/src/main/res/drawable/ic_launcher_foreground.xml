@@ -1,14 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Zen Chess v8: gold king crown + emerald/gold knight, unique mark -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Knight silhouette -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.84" android:scaleY="0.84">
+    <!-- King crown -->
     <path
         android:fillColor="#E3B341"
-        android:pathData="M34,84 L74,84 L74,74 L62,74 L62,58 L74,44 L66,30 L54,36 L50,26 L42,32 L44,44 L34,58 Z" />
+        android:pathData="M40,30 L43,17 L50,25 L54,13 L58,25 L65,17 L68,30 L64,34 L44,34 Z" />
     <path
         android:fillColor="#07111F"
-        android:pathData="M58,40 a3.5,3.5 0 1,0 0.1,0" />
+        android:pathData="M52.6,18 L55.4,18 L55.4,20.6 L58,20.6 L58,23.4 L55.4,23.4 L55.4,26 L52.6,26 L52.6,23.4 L50,23.4 L50,20.6 L52.6,20.6 Z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M46,29 a2.2,2.2 0 1,0 0.1,0" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M62,29 a2.2,2.2 0 1,0 0.1,0" />
+    <!-- Knight body (gold) -->
+    <path
+        android:fillColor="#E3B341"
+        android:pathData="M72,86 L36,86 L36,78 L45,78 C43,68 39,62 32,56 L29,45 L39,39 L43,30 L49,36 L57,29 L61,38 L72,48 L65,60 L65,78 L72,78 Z" />
+    <!-- Emerald mane / shading -->
+    <path
+        android:fillColor="#0E7A5F"
+        android:pathData="M57,29 L61,38 L72,48 L65,60 L65,78 L58,78 C60,64 59,46 57,29 Z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M45,78 C43,68 39,62 32,56 L35,52 C42,58 47,67 49,78 Z" />
+    <!-- Eye + muzzle -->
+    <path
+        android:fillColor="#07111F"
+        android:pathData="M47,43 a3,3 0 1,0 0.1,0" />
+    <path
+        android:fillColor="#07111F"
+        android:pathData="M34,52 a1.8,1.8 0 1,0 0.1,0" />
+    <!-- Plinth -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M33,86 L75,86 L75,90 L33,90 Z" />
+    <path
+        android:fillColor="#E3B341"
+        android:pathData="M38,90 L70,90 L70,93 L38,93 Z" />
+    </group>
 </vector>

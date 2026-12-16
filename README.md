@@ -2,6 +2,18 @@
 
 Epic chess app. English interface. No API key. Engine, courses and puzzles run on the phone; internet is used only to fetch your public Chess.com games by username.
 
+## v8
+- Full game review fixed: completed/imported/Chess.com games review EVERY move;
+  in-progress games are labelled clearly (moves played so far only)
+- Review transport: Prev/Next with end-of-review message, Start/End, auto-play,
+  tappable full move list (tap any move to jump), accuracy summary
+- Tough long super-important puzzles: own-mistake puzzles need 4-5 best moves
+  in a row (only near-best within 30cp accepted), opponent replies, rating shown
+- Puzzles unlock after exactly one analysed completed game (first batch game counts)
+- Duplicate audit: Home info-only, one PDF button, no Solution/Hint duplicate,
+  username entered once, opening stats only on Stats page
+- New epic premium navy/emerald/gold king-crown + knight adaptive icon
+
 ## v7
 - Premium navy/emerald/gold UI, duplicate options removed (each feature one entry point), subtle animations
 - Puzzles locked until first game analysed ('Analyse a game first'); then mistake/spot puzzles unlock

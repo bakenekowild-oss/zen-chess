@@ -94,6 +94,9 @@ class MainActivity : Activity() {
     private var reviewEntries: List<ReviewEntry> = emptyList()
     private var reviewIndex: Int = -1
     private var reviewReplayActive: Boolean = false
+    private var reviewAutoPlaying: Boolean = false
+    private var reviewAutoToken: Int = 0
+    private val reviewMoveButtons = mutableListOf<Button>()
 
     // Settings
     private var vsAi: Boolean = true
@@ -117,6 +120,9 @@ class MainActivity : Activity() {
     private var puzzleFromMistake: Boolean = false
     private var puzzleKind: PuzzleKind = PuzzleKind.NORMAL
     private var puzzleStage: Int = 0
+    private var puzzleTargetMoves: Int = 3
+    private var puzzleRating: Int = 1500
+    private val puzzlePlayedSans = mutableListOf<String>()
     private var puzzleBusy: Boolean = false
     private var puzzleSolvedCurrent: Boolean = false
     private var rushEndAt: Long = 0L
@@ -137,6 +143,11 @@ class MainActivity : Activity() {
     private lateinit var reviewView: TextView
     private lateinit var reviewDetailView: TextView
     private lateinit var replayRow: LinearLayout
+    private lateinit var replayAutoRow: LinearLayout
+    private lateinit var reviewPrevButton: Button
+    private lateinit var reviewNextButton: Button
+    private lateinit var reviewAutoButton: Button
+    private lateinit var reviewMoveListLayout: LinearLayout
     private lateinit var puzzleView: TextView
     private lateinit var coursesLayout: LinearLayout
     private lateinit var playPanel: LinearLayout
@@ -324,15 +335,31 @@ class MainActivity : Activity() {
         replayRow.orientation = LinearLayout.HORIZONTAL
         replayRow.setPadding(0, dp(10), 0, 0)
         replayRow.visibility = View.GONE
-        replayRow.addView(actionButton("◀ Prev") { showReviewReplay(reviewIndex - 1) },
+        reviewPrevButton = actionButton("◀ Prev") { showReviewReplay(reviewIndex - 1) }
+        replayRow.addView(reviewPrevButton,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        replayRow.addView(actionButton("Next ▶") { showReviewReplay(reviewIndex + 1) },
+        reviewNextButton = actionButton("Next ▶") { showReviewReplay(reviewIndex + 1) }
+        replayRow.addView(reviewNextButton,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         replayRow.addView(actionButton("10-Step Plan", true) { showReviewPlan() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
         replayRow.addView(actionButton("Exit Replay") { exitReviewReplay() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
         boardSection.addView(replayRow)
+        // v8: full-review transport: start / auto-play / end
+        replayAutoRow = LinearLayout(this)
+        replayAutoRow.orientation = LinearLayout.HORIZONTAL
+        replayAutoRow.setPadding(0, dp(8), 0, 0)
+        replayAutoRow.visibility = View.GONE
+        replayAutoRow.addView(actionButton("⏮ Start") { showReviewReplay(0) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        reviewAutoButton = actionButton("▶ Auto-play") { toggleReviewAutoPlay() }
+        replayAutoRow.addView(reviewAutoButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+        replayAutoRow.addView(actionButton("End ⏭") {
+            if (reviewEntries.isNotEmpty()) showReviewReplay(reviewEntries.lastIndex)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        boardSection.addView(replayAutoRow)
         root.addView(boardSection)
 
         controlsSection = LinearLayout(this)
@@ -400,6 +427,13 @@ class MainActivity : Activity() {
         )
         reviewDetailView.setPadding(0, dp(10), 0, 0)
         reviewPanel.addView(reviewDetailView)
+        val moveListTitle = label("Full move list — tap any move to jump there:", 14f,
+            Color.parseColor("#E3B341"), true)
+        moveListTitle.setPadding(0, dp(12), 0, dp(6))
+        reviewPanel.addView(moveListTitle)
+        reviewMoveListLayout = LinearLayout(this)
+        reviewMoveListLayout.orientation = LinearLayout.VERTICAL
+        reviewPanel.addView(reviewMoveListLayout)
         reviewView = label("Finish or resign a game, then analyse. Or import a game: paste PGN, load a FEN position, or fetch your Chess.com games with username only (password never needed). Every move is classified Best, Mistake or Blunder with the engine best move. Mistakes are saved and become your puzzles.", 14f, Color.parseColor("#F3F6FB"))
         reviewView.setPadding(0, dp(8), 0, 0)
         reviewPanel.addView(reviewView)
@@ -416,8 +450,6 @@ class MainActivity : Activity() {
         val puzzleButtons2 = LinearLayout(this)
         puzzleButtons2.orientation = LinearLayout.HORIZONTAL
         puzzleButtons2.setPadding(0, dp(8), 0, 0)
-        puzzleButtons2.addView(actionButton("Solution") { showPuzzleSolution() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         puzzleButtons2.addView(actionButton("Retry Puzzle") { retryPuzzle() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         puzzlePanel.addView(puzzleButtons2)
@@ -489,7 +521,10 @@ class MainActivity : Activity() {
                 "Accuracy, blunders and phase weakness come from the latest-100 engine batch analysis.",
             14f, Color.parseColor("#F3F6FB"))
         statsInfo.setPadding(0, 0, 0, dp(10)); statsPanel.addView(statsInfo)
-        statsUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
+        // v8: username is entered once, on the Chess.com batch page only.
+        statsUserEdit = editBox("Chess.com username (saved)", prefs.getString("chesscom_username", "") ?: "", 1)
+        statsUserEdit.isEnabled = false
+        statsUserEdit.alpha = 0.75f
         statsPanel.addView(statsUserEdit)
         val statsRow = LinearLayout(this); statsRow.orientation = LinearLayout.HORIZONTAL
         statsRow.setPadding(0, dp(10), 0, 0)
@@ -668,7 +703,6 @@ class MainActivity : Activity() {
     private fun buildHome() {
         if (!::homeLayout.isInitialized) return
         homeLayout.removeAllViews()
-        val mistakes = loadMistakes()
         // Coach header card with accuracy ring (real analysed data; lessons if none yet).
         val analysedHome = parseAnalysedStats(prefs.getString("stats_analysed_json", "") ?: "")
         val ringPct = if (analysedHome.isNotEmpty())
@@ -693,22 +727,17 @@ class MainActivity : Activity() {
         coachText.setPadding(dp(12), 0, 0, 0)
         coachRow.addView(coachText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         coachCard.addView(coachRow)
-        val coachBtn = if (puzzlesUnlocked())
-            actionButton("Train My Weakness", true) { startPuzzle(PuzzleKind.NORMAL) }
-        else
-            actionButton("🔒 Analyse A Game To Unlock Puzzles", true) { showPage(Page.ANALYSE) }
-        val coachLp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        coachLp.topMargin = dp(10); coachBtn.layoutParams = coachLp
-        coachCard.addView(coachBtn)
+        // v8 duplicate audit: Home is information only. Puzzle entry lives
+        // only in Train; analysis entry only in Analyse; record only in Profile.
+        val homeNote = label(
+            if (puzzlesUnlocked())
+                "Puzzles are unlocked. Train tab is the one place for puzzles."
+            else
+                "🔒 Puzzles locked. Analyse exactly one completed game (Analyse tab) to unlock them.",
+            13f, Color.parseColor("#E3B341"))
+        homeNote.setPadding(0, dp(10), 0, 0)
+        coachCard.addView(homeNote)
         homeLayout.addView(coachCard)
-        addCard(homeLayout, "♔ At A Glance",
-            "Record vs AI: W " + prefs.getInt("wins", 0) + "  L " + prefs.getInt("losses", 0) +
-                "  D " + prefs.getInt("draws", 0) +
-                "\nLessons  " + barText(lessonsDone(), totalLessons()) +
-                "\nPuzzles solved: " + prefs.getInt("puzzles_solved_count", 0) +
-                "   Mistakes recorded: " + mistakes.size +
-                "\nUse the bottom navigation: Train, Play, Analyse, Profile. Each feature lives in exactly one place.")
     }
 
     private fun buildProfile() {
@@ -727,10 +756,7 @@ class MainActivity : Activity() {
                 "\nMistakes recorded: " + mistakes.size +
                 (weakestType()?.let { "\nWeakest area: $it" } ?: "") + "\n\n" + typeText)
         val user = prefs.getString("chesscom_username", "") ?: ""
-        val remember = prefs.getString("batch_remember", "") ?: ""
-        if (remember.isNotEmpty()) {
-            addCard(profileLayout, "📌 Improvements To Remember", remember)
-        }
+        // v8: Improvements To Remember lives only in the batch report.
         addCard(profileLayout, "♚ Chess.com",
             if (user.isEmpty()) "No username saved yet." else "Username: $user")
     }
@@ -1286,11 +1312,23 @@ class MainActivity : Activity() {
             reviewView.text = "No moves to analyse yet. Play a game, or import a PGN, FEN or Chess.com game."
             return
         }
+        // v8 root-cause fix: analysing an unfinished game only has the moves
+        // played so far (e.g. 3 plies). Label it clearly instead of looking
+        // like a truncated full review. Completed games review every move.
+        val plies = historyMoves.size
+        val scope = if (gameOver)
+            "FULL GAME REVIEW: all $plies moves of the completed game.\n"
+        else
+            "⚠ GAME IN PROGRESS: reviewing the $plies move(s) played so far only. " +
+                "This is NOT the full game yet — finish or resign, then Analyse Game again " +
+                "for the complete review. Next stops at the last move played. " +
+                "Puzzles unlock after analysing one completed game.\n"
         analyseInternal(
             historyStates.map { it.copy() }, historyMoves.toList(), historySans.toList(),
             analyseWhite = userWhite, analyseBoth = !vsAi,
-            headerPrefix = "",
-            dedupeKey = "local:" + historySans.hashCode()
+            headerPrefix = scope,
+            dedupeKey = "local:" + historySans.hashCode(),
+            countsForUnlock = gameOver
         )
     }
 
@@ -1415,10 +1453,15 @@ class MainActivity : Activity() {
         analyseWhite: Boolean,
         analyseBoth: Boolean,
         headerPrefix: String,
-        dedupeKey: String
+        dedupeKey: String,
+        countsForUnlock: Boolean = true
     ) {
         if (movesIn.isEmpty()) { reviewView.text = "No moves to analyse yet."; return }
-        if (thinking) return
+        if (thinking) {
+            reviewView.text = "Engine is busy with another analysis. Wait for it to finish, then tap Analyse Game again."
+            setStatus("Engine busy — analysis not started.")
+            return
+        }
         thinking = true
         reviewView.text = "Analysing every move with deep engine search..."
         refresh()
@@ -1427,6 +1470,7 @@ class MainActivity : Activity() {
             handler.post {
                 thinking = false
                 if (a == null) { refresh(); return@post }
+                if (countsForUnlock) markGameAnalysed()
                 val reviewed = (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).toMutableSet()
                 if (dedupeKey !in reviewed) {
                     reviewed.add(dedupeKey)
@@ -1435,6 +1479,7 @@ class MainActivity : Activity() {
                 }
                 fun c(k: String) = a.counts[k] ?: 0
                 val header = headerPrefix +
+                    "Moves in this review: ${a.entries.size} (every move is listed below and in the tappable move list).\n" +
                     "Your accuracy: ${a.accuracy}%   Brilliant !!: ${c("Brilliant")}   Excellent !: ${c("Excellent")}   Best ★: ${c("Best")}   Good ✓: ${c("Good")}\n" +
                     "Inaccuracies ?!: ${c("Inaccuracy")}   Mistakes ?: ${c("Mistake")}   Blunders ??: ${c("Blunder")}\n" +
                     "Replay: use Prev / Next under the board. Symbol shows on the played piece, cyan arrow is the best move.\n" +
@@ -1442,6 +1487,7 @@ class MainActivity : Activity() {
                     "Mistakes saved for puzzles: ${a.newMistakes.size}. Open Puzzles to train them.\n\n"
                 reviewView.text = header + a.moveText
                 reviewEntries = a.entries
+                buildReviewMoveList()
                 refresh()
                 if (a.entries.isNotEmpty()) showReviewReplay(0)
             }
@@ -1453,10 +1499,107 @@ class MainActivity : Activity() {
     // ---------- Review replay ----------
 
     private fun clearReviewReplay() {
+        stopReviewAutoPlay()
         reviewReplayActive = false
         reviewEntries = emptyList()
         reviewIndex = -1
+        reviewMoveButtons.clear()
+        if (::reviewMoveListLayout.isInitialized) reviewMoveListLayout.removeAllViews()
         if (::replayRow.isInitialized) replayRow.visibility = View.GONE
+        if (::replayAutoRow.isInitialized) replayAutoRow.visibility = View.GONE
+    }
+
+    private fun stopReviewAutoPlay() {
+        reviewAutoPlaying = false
+        reviewAutoToken++
+        if (::reviewAutoButton.isInitialized) reviewAutoButton.text = "▶ Auto-play"
+    }
+
+    private fun toggleReviewAutoPlay() {
+        if (reviewEntries.isEmpty()) {
+            setStatus("Analyse a game first, then auto-play the full review.")
+            return
+        }
+        if (reviewAutoPlaying) { stopReviewAutoPlay(); setStatus("Auto-play paused at move ${reviewIndex + 1} of ${reviewEntries.size}."); return }
+        if (reviewIndex >= reviewEntries.lastIndex) showReviewReplay(0, fromAuto = true)
+        reviewAutoPlaying = true
+        val token = ++reviewAutoToken
+        if (::reviewAutoButton.isInitialized) reviewAutoButton.text = "⏸ Pause"
+        setStatus("Auto-playing full review: move ${reviewIndex + 1} of ${reviewEntries.size}.")
+        scheduleReviewAutoStep(token)
+    }
+
+    private fun scheduleReviewAutoStep(token: Int) {
+        handler.postDelayed({
+            if (!reviewAutoPlaying || token != reviewAutoToken || !reviewReplayActive) return@postDelayed
+            if (reviewIndex >= reviewEntries.lastIndex) {
+                stopReviewAutoPlay()
+                setStatus("End of full review — ${reviewEntries.size} of ${reviewEntries.size} moves shown. No next move.")
+                return@postDelayed
+            }
+            showReviewReplay(reviewIndex + 1, fromAuto = true)
+            if (reviewIndex >= reviewEntries.lastIndex) {
+                stopReviewAutoPlay()
+                setStatus("End of full review — ${reviewEntries.size} of ${reviewEntries.size} moves shown. No next move.")
+            } else scheduleReviewAutoStep(token)
+        }, 1900L)
+    }
+
+    private fun buildReviewMoveList() {
+        if (!::reviewMoveListLayout.isInitialized) return
+        reviewMoveListLayout.removeAllViews()
+        reviewMoveButtons.clear()
+        var i = 0
+        while (i < reviewEntries.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.setPadding(0, dp(3), 0, 0)
+            for (j in i until minOf(i + 2, reviewEntries.size)) {
+                val e = reviewEntries[j]
+                val idx = j
+                val b = actionButton(
+                    e.moveNumber.toString() + (if (e.whiteMoved) ". " else "... ") +
+                        e.san + " " + e.symbol
+                ) { showReviewReplay(idx) }
+                b.textSize = 12.5f
+                reviewMoveButtons.add(b)
+                row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            if (i + 1 >= reviewEntries.size) {
+                val spacer = View(this)
+                row.addView(spacer, LinearLayout.LayoutParams(0, dp(1), 1f))
+            }
+            reviewMoveListLayout.addView(row)
+            i += 2
+        }
+        updateReviewControls()
+    }
+
+    private fun updateReviewControls() {
+        if (::reviewPrevButton.isInitialized) {
+            reviewPrevButton.isEnabled = reviewIndex > 0
+            reviewPrevButton.alpha = if (reviewIndex > 0) 1f else 0.4f
+        }
+        if (::reviewNextButton.isInitialized) {
+            val hasNext = reviewIndex in 0 until reviewEntries.lastIndex
+            reviewNextButton.isEnabled = hasNext
+            reviewNextButton.alpha = if (hasNext) 1f else 0.4f
+            reviewNextButton.text = if (reviewEntries.isEmpty()) "Next ▶"
+                else "Next ▶ ${reviewIndex + 1}/${reviewEntries.size}"
+        }
+        reviewMoveButtons.forEachIndexed { idx, b ->
+            if (idx == reviewIndex) {
+                val d = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(Color.parseColor("#10B981"), Color.parseColor("#E3B341")))
+                d.cornerRadius = dp(14).toFloat()
+                b.background = d
+                b.setTextColor(Color.parseColor("#07111F"))
+            } else {
+                b.background = glass(Color.parseColor("#132A45"), Color.parseColor("#2A4E73"), 14f)
+                b.setTextColor(Color.parseColor("#F3F6FB"))
+            }
+        }
     }
 
     private fun classifyLabel(
@@ -1533,15 +1676,28 @@ class MainActivity : Activity() {
         return sb.toString()
     }
 
-    private fun showReviewReplay(index: Int) {
+    private fun showReviewReplay(index: Int, fromAuto: Boolean = false) {
         if (reviewEntries.isEmpty()) {
             setStatus("Analyse a game first, then use Prev and Next to replay it move by move.")
             return
         }
-        reviewIndex = index.coerceIn(0, reviewEntries.lastIndex)
+        if (!fromAuto) stopReviewAutoPlay()
+        if (index > reviewEntries.lastIndex) {
+            setStatus("End of review — no next move. You are at move ${reviewEntries.size} of " +
+                "${reviewEntries.size}. If the game is still in progress, finish it and analyse again for the full review.")
+            updateReviewControls()
+            return
+        }
+        if (index < 0) {
+            setStatus("Start of review — no previous move. Move 1 of ${reviewEntries.size}.")
+            updateReviewControls()
+            return
+        }
+        reviewIndex = index
         val e = reviewEntries[reviewIndex]
         reviewReplayActive = true
         if (::replayRow.isInitialized) replayRow.visibility = View.VISIBLE
+        if (::replayAutoRow.isInitialized) replayAutoRow.visibility = View.VISIBLE
         mode = Mode.PLAY
         displayState = e.stateAfter.copy()
         lastMove = e.played
@@ -1555,9 +1711,13 @@ class MainActivity : Activity() {
                 ?: "\n\nTap 10-Step Plan to see the engine line up to 10 moves ahead.")
         if (::reviewDetailView.isInitialized) reviewDetailView.text = detail
         refresh()
+        updateReviewControls()
         turnView.text = moveLabel + "  (" + (reviewIndex + 1) + "/" + reviewEntries.size + ")"
         setStatus(e.symbol + " " + e.label + ": " + e.san + ". Best was " + e.bestSan +
-            ". Full explanation is in the Review panel below.")
+            (if (reviewIndex >= reviewEntries.lastIndex)
+                ". End of review — no next move (${reviewEntries.size}/${reviewEntries.size})."
+             else ". Tap Next for move ${reviewIndex + 2} of ${reviewEntries.size}.") +
+            " Full explanation is in the Review panel below.")
     }
 
     private fun exitReviewReplay() {
@@ -1657,9 +1817,18 @@ class MainActivity : Activity() {
             "Rd8+ forces the king to move and your rook dominates the seventh/eighth rank. Active rook plus safe king converts an extra exchange easily.")
     )
 
-    // v7: puzzles unlock only after at least one game has been analysed.
+    // v8: puzzles unlock after EXACTLY ONE analysed completed game.
+    // Fresh install: locked. First completed/imported/batch game analysed:
+    // analysed_games_count becomes 1 and puzzles unlock immediately.
+    // Legacy signals keep existing users (pre-v8) unlocked.
+    private fun markGameAnalysed() {
+        val n = prefs.getInt("analysed_games_count", 0)
+        if (n < 1) prefs.edit().putInt("analysed_games_count", 1).apply()
+    }
+
     private fun puzzlesUnlocked(): Boolean =
-        spotQueue.isNotEmpty() ||
+        prefs.getInt("analysed_games_count", 0) >= 1 ||
+            spotQueue.isNotEmpty() ||
             (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).isNotEmpty() ||
             parseAnalysedStats(prefs.getString("stats_analysed_json", "") ?: "").isNotEmpty() ||
             loadMistakes().isNotEmpty()
@@ -1672,7 +1841,7 @@ class MainActivity : Activity() {
             "Analyse a game first.\n\n" +
                 "Puzzles in Zen Chess come from YOUR games: your mistakes, your missed tactics, your blunders. " +
                 "No generic puzzle spam before that.\n\n" +
-                "Analyse one game (Game Review, Import PGN, or Chess.com batch) and mistake + spot puzzles unlock immediately.",
+                "Analyse exactly one completed game (Game Review, Import PGN, or the first Chess.com batch game) and mistake + spot puzzles unlock immediately.",
             "Analyse A Game", { showPage(Page.REVIEW) },
             "Close", { }, bodyHeightDp = 340)
     }
@@ -1694,6 +1863,15 @@ class MainActivity : Activity() {
         currentPuzzle = pz
         puzzleFromMistake = fromMistake
         puzzleStage = 0
+        puzzlePlayedSans.clear()
+        // v8: long puzzles. Own-mistake puzzles: 4-5 best moves in a row.
+        // Rush stays shorter (timed). Mate/stalemate ends a puzzle early.
+        puzzleTargetMoves = when {
+            puzzleKind == PuzzleKind.RUSH -> 2
+            fromMistake -> maxOf(pz.targetMoves, 4)
+            else -> pz.targetMoves
+        }
+        puzzleRating = pz.rating
         puzzleBusy = false
         puzzleSolvedCurrent = false
         mode = Mode.PUZZLE
@@ -1706,8 +1884,12 @@ class MainActivity : Activity() {
             val left = ((rushEndAt - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
             "\n⏱ Puzzle Rush: score $rushScore, about ${left}s left. Solve fast!"
         } else ""
-        puzzleView.text = pz.title + "\nType: " + pz.type +
-            (if (fromMistake) "\nFrom your own game." else "") +
+        puzzleView.text = "⭐ SUPER IMPORTANT PUZZLE  •  Rating ~" + puzzleRating +
+            "\nLong puzzle: find " + puzzleTargetMoves + " best moves in a row. " +
+            "Only near-best moves are accepted (within 30cp). Opponent replies after each of your moves." +
+            "\nProgress: move 1 of " + puzzleTargetMoves +
+            "\n\n" + pz.title + "\nType: " + pz.type +
+            (if (fromMistake) "\nFrom your own game — this exact mistake cost you. Fix it now." else "") +
             (if (note.isNotEmpty()) "\n" + note else "") +
             "\n" + pz.hint +
             "\nTap your piece, then tap the target square (or drag). Legal moves show as dots." +
@@ -1742,9 +1924,13 @@ class MainActivity : Activity() {
         val unsolvedMistakes = mistakes.filter { it.fen !in solvedKeys }
         fun mistakePuzzle(m: MistakeRecord, title: String): Puzzle = Puzzle(
             title + " - " + m.type, m.fen, m.bestUci, m.type,
-            "You played " + m.playedUci + " and lost " + m.cpLoss + "cp. Find the best move now.",
+            "You played " + m.playedUci + " and lost " + m.cpLoss + "cp. " +
+                "Find the best move, then keep finding best moves after every opponent reply.",
             "In your game you played " + m.playedUci + ". The best move was " + m.bestUci +
-                ". Before every move run the blunder check: checks, captures, threats. What is attacked?")
+                ". Before every move run the blunder check: checks, captures, threats. What is attacked? " +
+                "This pattern is super important because it already cost you " + m.cpLoss + "cp in a real game.",
+            rating = (1500 + m.cpLoss / 2).coerceIn(1500, 2400),
+            targetMoves = if (m.cpLoss >= 400) 5 else 4)
         when (puzzleKind) {
             PuzzleKind.BLUNDER -> {
                 val pool = unsolvedMistakes.ifEmpty { mistakes }
@@ -1797,21 +1983,6 @@ class MainActivity : Activity() {
         loadPuzzle(pz, puzzleFromMistake, "Retry: same position. Find the best move.")
     }
 
-    private fun showPuzzleSolution() {
-        val pz = currentPuzzle ?: return
-        if (puzzleStage == 0) {
-            val move = ChessEngine.legalMoves(displayState).firstOrNull { it.uci() == pz.solutionUci }
-            if (move != null) {
-                hintMove = move
-                setStatus("Solution: " + ChessEngine.san(displayState, move) +
-                    ". Now play it on the board yourself.")
-                boardView.invalidate()
-                return
-            }
-        }
-        puzzleHint()
-    }
-
     private fun puzzleHint() {
         val pz = currentPuzzle ?: return
         if (puzzleBusy) return
@@ -1849,19 +2020,22 @@ class MainActivity : Activity() {
         val stage = puzzleStage
         puzzleBusy = true
         setStatus("Checking your move...")
+        val targetMoves = puzzleTargetMoves
         puzzleExecutor.execute {
-            val (bestScore, _) = ChessEngine.search(state, 3)
-            val playedScore = ChessEngine.moveScore(state, move, 3)
+            // v8 tough: deep check, only near-best accepted at every stage.
+            val (bestScore, engineBest, _) = ChessEngine.searchTimed(state, 650L, 32, contempt = 10)
+            val playedScore = ChessEngine.moveScore(state, move, 4)
             val loss = if (state.whiteToMove) bestScore - playedScore else playedScore - bestScore
-            val correct = if (stage == 0) move.uci() == pz.solutionUci || loss <= 60 else loss <= 80
+            val correct = (stage == 0 && move.uci() == pz.solutionUci) || loss <= 30 ||
+                (engineBest != null && move.uci() == engineBest.uci())
             val afterUser = if (correct) ChessEngine.makeMove(state, move) else state
             val oppMoves = if (correct) ChessEngine.legalMoves(afterUser) else emptyList()
-            // Opponent reply for multi-move puzzles (only after the first correct move).
+            // Long puzzle: opponent replies after every correct move until
+            // the target number of user best moves is reached (or mate).
             var oppReply: Move? = null
             var afterOpp: ChessState? = null
-            if (correct && stage == 0 && oppMoves.isNotEmpty() &&
-                !ChessEngine.inCheck(afterUser, afterUser.whiteToMove).let { it && oppMoves.isEmpty() }) {
-                val reply = ChessEngine.searchTimed(afterUser, 350L, 32, contempt = 10).second
+            if (correct && stage + 1 < targetMoves && oppMoves.isNotEmpty()) {
+                val reply = ChessEngine.searchTimed(afterUser, 450L, 32, contempt = 10).second
                 if (reply != null) {
                     oppReply = reply
                     afterOpp = ChessEngine.makeMove(afterUser, reply)
@@ -1884,9 +2058,11 @@ class MainActivity : Activity() {
                         handler.postDelayed({ if (puzzleKind == PuzzleKind.RUSH) nextPuzzle() }, 900L)
                         return@post
                     }
-                    setStatus("✖ Not the best move. Try again. " + pz.hint)
+                    setStatus("✖ Not the best move (loss ${loss}cp). Only near-best moves accepted. Try again.")
                     puzzleView.text = pz.title +
-                        "\n✖ Wrong move $playedSan. The position is unchanged. Think checks, captures, threats, then tap your piece again."
+                        "\n✖ Wrong move $playedSan (loss ${loss}cp). This is a tough long puzzle: " +
+                        "only the best move (within 30cp) continues. Position unchanged. " +
+                        "Progress: move ${stage + 1} of $targetMoves. Think checks, captures, threats, then tap your piece again."
                     refresh()
                     showPopup(
                         "Not The Best Move",
@@ -1905,16 +2081,20 @@ class MainActivity : Activity() {
                 displayState = afterUser
                 lastMove = move
                 hintMove = null
-                if (stage == 0 && oppReply != null && afterOpp != null &&
+                puzzlePlayedSans.add(playedSan)
+                if (oppReply != null && afterOpp != null &&
                     ChessEngine.legalMoves(afterOpp).isNotEmpty()) {
-                    // Multi-move puzzle continues: opponent has replied, find the next best move.
+                    // Long puzzle continues: opponent replied, find the next best move.
                     val oppSan = ChessEngine.san(afterUser, oppReply)
+                    puzzlePlayedSans.add(oppSan)
                     displayState = afterOpp
                     lastMove = oppReply
-                    puzzleStage = 1
+                    puzzleStage = stage + 1
                     puzzleView.text = "✔ Correct: $playedSan. Opponent replied $oppSan.\n" +
-                        "Now find the next best move. Tap your piece, then the target square."
-                    setStatus("✔ $playedSan correct. Opponent played $oppSan. Your move again.")
+                        "Progress: move ${puzzleStage + 1} of $targetMoves. " +
+                        "Sequence so far: " + puzzlePlayedSans.joinToString(" ") + "\n" +
+                        "Now find the next best move. Only near-best moves are accepted."
+                    setStatus("✔ $playedSan correct (${stage + 1}/$targetMoves). Opponent played $oppSan. Your move again.")
                     refresh()
                     return@post
                 }
@@ -1937,14 +2117,18 @@ class MainActivity : Activity() {
                     handler.postDelayed({ if (puzzleKind == PuzzleKind.RUSH) nextPuzzle() }, 700L)
                     return@post
                 }
-                puzzleView.text = "✔ Correct. $playedSan is the best move.\nTap Next Puzzle to continue."
-                setStatus("✔ Puzzle solved.")
+                puzzleView.text = "✔ Solved the long puzzle. Sequence: " +
+                    puzzlePlayedSans.joinToString(" ") +
+                    "\nTap Next Puzzle to continue."
+                setStatus("✔ Long puzzle solved (${puzzlePlayedSans.count { true }} plies shown).")
                 refresh()
                 showPopup(
                     "Correct - " + pz.title,
-                    "You played $playedSan. Best move: $solutionSan.\n" +
+                    "⭐ Super important puzzle solved. Rating ~$puzzleRating.\n" +
+                        "Your best-move sequence: " + puzzlePlayedSans.joinToString(" ") + "\n" +
                         "Type: " + pz.type + (if (fromMistake) " (from your own game)" else "") +
-                        "\n\nWHY IT WORKS\n" + explanation,
+                        "\n\nWHY IT WORKS\n" + explanation +
+                        "\n\nRemember this pattern: it is exactly the kind of mistake/miss that decides your games.",
                     "Next Puzzle", { nextPuzzle(); scrollToTop() },
                     "Train Hub", { showPage(Page.TRAIN) },
                     bodyHeightDp = 360
@@ -1960,15 +2144,15 @@ class MainActivity : Activity() {
         val weak = weakestType()
         if (!puzzlesUnlocked()) {
             addCard(trainLayout, "🔒 Puzzles Locked",
-                "Analyse a game first. Your mistake and spot puzzles unlock after your first analysed game. " +
+                "Analyse exactly one completed game first. Your mistake and spot puzzles unlock immediately after that first analysed game. " +
                     "Courses and techniques below are open now.",
                 "Analyse A Game") { showPage(Page.ANALYSE) }
         } else {
         addCard(trainLayout, "♟ Puzzle Trainer" + (weak?.let { " - Weakness: $it" } ?: ""),
-            "Puzzles from your own mistakes first, then your weakest type. Move the pieces on the board: tap piece, tap target, or drag.",
+            "Tough long puzzles from your own mistakes first: 4-5 best moves in a row, rating shown, only near-best accepted. Move pieces on the board.",
             "Start Puzzle Trainer") { startPuzzle(PuzzleKind.NORMAL) }
         addCard(trainLayout, "🛡 Blunder Preventer",
-            "Your biggest recorded blunders, replayed as puzzles. Learn to spot the danger before you move. Mistakes recorded: " +
+            "Your biggest recorded blunders as long tough puzzles (4-5 best moves). Mistakes recorded: " +
                 loadMistakes().size + ".",
             "Prevent My Blunders") { startPuzzle(PuzzleKind.BLUNDER) }
         addCard(trainLayout, "♜ Endgame Trainer",
@@ -2007,8 +2191,6 @@ class MainActivity : Activity() {
             if (avgAcc != null) coach.append("Accuracy ${avgAcc}% over ${analysed.size} analysed games. ")
             if (blPer != null) coach.append("Blunders: $blPer per game. ")
             weakestType()?.let { coach.append("Biggest leak: $it. ") }
-            val remember = prefs.getString("batch_remember", "") ?: ""
-            if (remember.isNotEmpty()) coach.append("\n\nRemember:\n").append(remember)
             coach.append("\n\nToday: 15 min mistake puzzles, 1 lesson, 1 serious game + full review.")
         }
         addCard(analyseLayout, "🧠 AI Coach Summary", coach.toString())
@@ -2022,32 +2204,13 @@ class MainActivity : Activity() {
         addCard(analyseLayout, "📊 All-Time Stats",
             "Ratings, trends, colour split, openings, streaks and insights from ALL your Chess.com games, first game to today.",
             "Open Stats") { showPage(Page.STATS) }
-        // Opening explorer / repertoire from cached all-time games.
+        // v8 duplicate audit: opening stats live only on the Stats page.
+        // Opponent scouting is unique to Analyse and stays here.
         val allGames = parseStatGames(prefs.getString("stats_all_games_json", "") ?: "")
         if (allGames.isEmpty()) {
-            addCard(analyseLayout, "♝ Opening Explorer & Repertoire",
-                "Refresh All-Time Stats first. Then your openings appear here with score %, best and worst, so you keep what works and fix what leaks.")
             addCard(analyseLayout, "⚔ Opponent Scouting",
                 "Refresh All-Time Stats first. Then see who you face most, your score against them, and your nemesis.")
         } else {
-            val byOpening = allGames.groupBy { it.opening }.entries
-                .filter { it.value.size >= 2 }
-                .sortedByDescending { it.value.size }
-            val openingText = byOpening.take(8).joinToString("\n") { (name, gs) ->
-                val w = gs.count { it.outcome == "Won" }; val l = gs.count { it.outcome == "Lost" }
-                val d = gs.size - w - l
-                "$name: ${gs.size} games, W$w L$l D$d, score ${scorePct(w, l, d)}%"
-            }
-            val scored = byOpening.map { (name, gs) ->
-                val w = gs.count { it.outcome == "Won" }; val l = gs.count { it.outcome == "Lost" }
-                name to scorePct(w, l, gs.size - w - l)
-            }
-            val bestOpening = scored.maxByOrNull { it.second }
-            val worstOpening = scored.minByOrNull { it.second }
-            addCard(analyseLayout, "♝ Opening Explorer & Repertoire",
-                openingText +
-                    (bestOpening?.let { "\n\nKeep: ${it.first} (${it.second}% score). Deepen this." } ?: "") +
-                    (worstOpening?.let { "\nFix or drop: ${it.first} (${it.second}% score). Learn its main plan in Courses." } ?: ""))
             val byOpp = allGames.groupBy { it.opponent }.entries.sortedByDescending { it.value.size }
             val oppText = byOpp.take(8).joinToString("\n") { (name, gs) ->
                 val w = gs.count { it.outcome == "Won" }; val l = gs.count { it.outcome == "Lost" }
@@ -2069,9 +2232,11 @@ class MainActivity : Activity() {
             Puzzle(
                 "Spot Puzzle - Game $gameNo vs $opponent", m.fen, m.bestUci, m.type,
                 "From this game: you played " + m.playedUci + " and lost " + m.cpLoss +
-                    "cp. Find the best move now, on the spot.",
+                    "cp. Find the best move now, on the spot, then continue best moves after each reply.",
                 "In the game you played " + m.playedUci + ". The best move was " + m.bestUci +
-                    ". Train this exact mistake now while it is fresh, then return to the live reports.")
+                    ". Train this exact mistake now while it is fresh, then return to the live reports.",
+                rating = (1550 + m.cpLoss / 2).coerceIn(1550, 2450),
+                targetMoves = if (m.cpLoss >= 400) 5 else 4)
         }
     }
 
@@ -2184,15 +2349,6 @@ class MainActivity : Activity() {
 
     // ---------- Import: PGN / FEN / Chess.com ----------
 
-    private data class ImportedGame(
-        val title: String,
-        val states: List<ChessState>,
-        val moves: List<Move>,
-        val sans: List<String>,
-        val finalState: ChessState,
-        val resultText: String
-    )
-
     private data class ChessComGame(
         val pgn: String,
         val whiteName: String,
@@ -2206,125 +2362,9 @@ class MainActivity : Activity() {
         val blackRating: Int = 0
     )
 
-    private fun parsePgn(pgnRaw: String): ImportedGame? {
-        val headers = mutableMapOf<String, String>()
-        val headerRegex = Regex("""\[(\w+)\s+"([^"]*)"\]""")
-        for (m in headerRegex.findAll(pgnRaw)) headers[m.groupValues[1]] = m.groupValues[2]
-        var movetext = headerRegex.replace(pgnRaw, " ")
-        // Remove comments and variations (nested).
-        movetext = Regex("""\{[^}]*\}""").replace(movetext, " ")
-        val noVariations = StringBuilder()
-        var depth = 0
-        for (ch in movetext) {
-            when {
-                ch == '(' -> depth++
-                ch == ')' -> if (depth > 0) depth--
-                depth == 0 -> noVariations.append(ch)
-            }
-        }
-        movetext = noVariations.toString()
-        movetext = Regex("""\$\d+""").replace(movetext, " ")
-        movetext = Regex(""";\s*[^\n]*""").replace(movetext, " ")
-        val startFen = headers["FEN"]
-        var state = if (startFen != null) {
-            if (!isValidFen(startFen)) return null
-            ChessEngine.fromFen(startFen)
-        } else ChessEngine.startPosition()
-        val states = mutableListOf<ChessState>()
-        val moves = mutableListOf<Move>()
-        val sans = mutableListOf<String>()
-        val results = setOf("1-0", "0-1", "1/2-1/2", "*")
-        for (rawToken in movetext.split(Regex("""\s+"""))) {
-            var token = rawToken.trim()
-            if (token.isEmpty()) continue
-            // Strip move numbers like 12. or 12... possibly attached: 12.e4
-            token = token.replace(Regex("""^\d+\.(\.\.)?"""), "")
-            if (token.isEmpty() || token in results) continue
-            val move = sanToMove(state, token) ?: return null
-            states.add(state.copy())
-            sans.add(ChessEngine.san(state, move))
-            moves.add(move)
-            state = ChessEngine.makeMove(state, move)
-        }
-        if (moves.isEmpty()) return null
-        val white = headers["White"] ?: "White"
-        val black = headers["Black"] ?: "Black"
-        val result = headers["Result"] ?: "*"
-        val date = headers["Date"] ?: headers["UTCDate"] ?: ""
-        val title = "$white vs $black" + if (date.isNotEmpty()) "  ($date)" else ""
-        return ImportedGame(title, states, moves, sans, state, "Result: $result")
-    }
+    private fun parsePgn(pgnRaw: String): ImportedGame? = PgnParser.parsePgn(pgnRaw)
 
-    private fun sanToMove(state: ChessState, tokenRaw: String): Move? {
-        val legal = ChessEngine.legalMoves(state)
-        fun norm(s: String): String = s.replace("+", "").replace("#", "")
-            .replace("!", "").replace("?", "").replace("=", "")
-            .replace("0-0-0", "O-O-O").replace("0-0", "O-O")
-        val token = norm(tokenRaw.trim())
-        // UCI fallback, e.g. e2e4 or e7e8q
-        legal.firstOrNull { it.uci() == token.lowercase() }?.let { return it }
-        legal.firstOrNull { norm(ChessEngine.san(state, it)) == token }?.let { return it }
-        // Manual SAN fallback for full disambiguation, e.g. Qh4e1, R1a3, exd8Q.
-        val m = Regex("""^([KQRBN])?([a-h]?[1-8]?)(x)?([a-h][1-8])([QRBN])?$""")
-            .matchEntire(token) ?: return null
-        val pieceType = when (m.groupValues[1]) {
-            "K" -> 6; "Q" -> 5; "R" -> 4; "B" -> 3; "N" -> 2; else -> 1
-        }
-        val disambig = m.groupValues[2]
-        val isCapture = m.groupValues[3] == "x"
-        val dest = ChessEngine.parseSquare(m.groupValues[4])
-        val promoType = when (m.groupValues[5]) {
-            "Q" -> 5; "R" -> 4; "B" -> 3; "N" -> 2; else -> 0
-        }
-        val candidates = legal.filter { mv ->
-            kotlin.math.abs(state.board[mv.from]) == pieceType && mv.to == dest &&
-                mv.promo == promoType &&
-                ((state.board[mv.to] != 0 || mv.flags and 2 != 0) == isCapture) &&
-                disambig.all { ch ->
-                    if (ch in 'a'..'h') mv.from % 8 == ch - 'a' else mv.from / 8 == ch - '1'
-                }
-        }
-        return candidates.singleOrNull()
-    }
-
-    private fun isValidFen(fen: String): Boolean {
-        val parts = fen.trim().split(Regex("""\s+"""))
-        if (parts.size < 2) return false
-        val rows = parts[0].split("/")
-        if (rows.size != 8) return false
-        var whiteKings = 0
-        var blackKings = 0
-        for (row in rows) {
-            var count = 0
-            for (ch in row) {
-                when {
-                    ch.isDigit() -> count += ch - '0'
-                    ch in "pnbrqkPNBRQK" -> {
-                        count++
-                        if (ch == 'K') whiteKings++
-                        if (ch == 'k') blackKings++
-                    }
-                    else -> return false
-                }
-            }
-            if (count != 8) return false
-        }
-        if (whiteKings != 1 || blackKings != 1) return false
-        if (parts[1] != "w" && parts[1] != "b") return false
-        val state = ChessEngine.fromFen(fen.trim())
-        // No pawns on first/last rank, kings not adjacent,
-        // and the side not to move must not be in check.
-        for (f in 0..7) {
-            if (kotlin.math.abs(state.board[f]) == 1) return false
-            if (kotlin.math.abs(state.board[56 + f]) == 1) return false
-        }
-        val wk = ChessEngine.kingSquare(state, true)
-        val bk = ChessEngine.kingSquare(state, false)
-        if (kotlin.math.abs(wk % 8 - bk % 8) <= 1 &&
-            kotlin.math.abs(wk / 8 - bk / 8) <= 1) return false
-        if (ChessEngine.inCheck(state, !state.whiteToMove)) return false
-        return true
-    }
+    private fun isValidFen(fen: String): Boolean = PgnParser.isValidFen(fen)
 
     private fun loadImportedGame(game: ImportedGame) {
         mode = Mode.PLAY
@@ -2663,6 +2703,18 @@ class MainActivity : Activity() {
                     if (a == null) break
                     val result = BatchGameResult(g, imported, userWhite, a)
                     results.add(result)
+                    // v8: first analysed batch game unlocks puzzles immediately,
+                    // and its mistakes are saved now (dedupe makes final save safe).
+                    handler.post {
+                        markGameAnalysed()
+                        val key = "chesscom:" + (if (g.url.isNotEmpty()) g.url else g.pgn.hashCode().toString())
+                        val reviewed = (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).toMutableSet()
+                        if (key !in reviewed) {
+                            reviewed.add(key)
+                            prefs.edit().putStringSet("reviewed_keys", reviewed).apply()
+                            val all = loadMistakes(); all.addAll(a.newMistakes); saveMistakes(all)
+                        }
+                    }
                     // v5.1: show this game's report immediately, update running aggregate.
                     val snapshot = ArrayList(results)
                     val doneCount = snapshot.size
@@ -3039,19 +3091,9 @@ class MainActivity : Activity() {
         val remember = rememberList(sortedTypes, weakestPhase)
         prefs.edit().putString("batch_remember", remember).apply()
         addCard(chessComLayout, "📌 Improvements To Remember", remember)
-        addCard(chessComLayout, "📄 Personal Improvement PDF",
-            "Use the Generate My Improvement PDF button above to save or share this report.")
         val topType = sortedTypes.firstOrNull()?.key
         addCard(chessComLayout, "▲ Your Improvement Plan",
             improvementPlan(topType, weakestPhase))
-        val courseIndex = when (topType) {
-            "Opening principle" -> 0
-            "Missed tactic" -> 1
-            "Endgame technique" -> 3
-            else -> 4
-        }
-        addCard(chessComLayout, "♝ Lesson For Your #1 Mistake",
-            "Course: " + Content.courses[courseIndex].title + " - " + Content.courses[courseIndex].subtitle)
         // Per-game list, tap for replay
         val head = label("Games (tap one for move-by-move replay)", 17f, Color.parseColor("#E3B341"), true)
         head.setPadding(0, dp(8), 0, dp(8)); chessComLayout.addView(head)
@@ -3123,8 +3165,10 @@ class MainActivity : Activity() {
         // flag so other engine actions wait, while replay viewing works now.
         if (batchRunning) thinking = true
         reviewEntries = r.analysis.entries
+        buildReviewMoveList()
         fun c(k: String) = r.analysis.counts[k] ?: 0
-        reviewView.text = "Chess.com game: " + r.imported.title + "\n" + r.imported.resultText +
+        reviewView.text = "FULL GAME REVIEW: all ${r.analysis.entries.size} moves.\n" +
+            "Chess.com game: " + r.imported.title + "\n" + r.imported.resultText +
             "\nYour accuracy: ${r.analysis.accuracy}%   Blunders ??: ${c("Blunder")}   " +
             "Mistakes ?: ${c("Mistake")}   Best ★: ${c("Best")}\n" +
             "Replay with Prev / Next under the board. Cyan arrow = best move.\n" +

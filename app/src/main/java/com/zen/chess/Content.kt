@@ -6,7 +6,10 @@ data class Puzzle(
     val solutionUci: String,
     val type: String,
     val hint: String,
-    val explanation: String = ""
+    val explanation: String = "",
+    // v8: tough, long, important puzzles
+    val rating: Int = 1600,
+    val targetMoves: Int = 3
 )
 
 data class Lesson(
