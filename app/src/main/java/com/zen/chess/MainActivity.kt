@@ -1263,8 +1263,7 @@ class MainActivity : Activity() {
                 sb.append("  best was ").append(ChessEngine.san(state, bestMove))
                 sb.append(" - ").append(explainMistake(state, played, bestMove, moveNo))
             }
-            sb.append("  (loss ").append(loss).append("cp)
-")
+            sb.append("  (loss ").append(loss).append("cp)\n")
             entries.add(ReviewEntry(
                 moveNumber = moveNo, whiteMoved = state.whiteToMove, san = sans[i],
                 bestSan = bestMove?.let { ChessEngine.san(state, it) } ?: sans[i],
@@ -1328,17 +1327,11 @@ class MainActivity : Activity() {
                 }
                 fun c(k: String) = a.counts[k] ?: 0
                 val header = headerPrefix +
-                    "Your accuracy: ${a.accuracy}%   Brilliant !!: ${c("Brilliant")}   Excellent !: ${c("Excellent")}   Best ★: ${c("Best")}   Good ✓: ${c("Good")}
-" +
-                    "Inaccuracies ?!: ${c("Inaccuracy")}   Mistakes ?: ${c("Mistake")}   Blunders ??: ${c("Blunder")}
-" +
-                    "Replay: use Prev / Next under the board. Symbol shows on the played piece, cyan arrow is the best move.
-" +
-                    "White accuracy: ${a.whiteAccuracy}%   Black accuracy: ${a.blackAccuracy}%
-" +
-                    "Mistakes saved for puzzles: ${a.newMistakes.size}. Open Puzzles to train them.
-
-"
+                    "Your accuracy: ${a.accuracy}%   Brilliant !!: ${c("Brilliant")}   Excellent !: ${c("Excellent")}   Best ★: ${c("Best")}   Good ✓: ${c("Good")}\n" +
+                    "Inaccuracies ?!: ${c("Inaccuracy")}   Mistakes ?: ${c("Mistake")}   Blunders ??: ${c("Blunder")}\n" +
+                    "Replay: use Prev / Next under the board. Symbol shows on the played piece, cyan arrow is the best move.\n" +
+                    "White accuracy: ${a.whiteAccuracy}%   Black accuracy: ${a.blackAccuracy}%\n" +
+                    "Mistakes saved for puzzles: ${a.newMistakes.size}. Open Puzzles to train them.\n\n"
                 reviewView.text = header + a.moveText
                 reviewEntries = a.entries
                 refresh()
@@ -2196,8 +2189,7 @@ class MainActivity : Activity() {
                     handler.post {
                         batchProgress.progress = 10 + (index * 85 / top.size)
                         batchStatusView.text = "Analysing game ${index + 1} of ${top.size}: " +
-                            imported.title + "
-This runs automatically. You can cancel anytime."
+                            imported.title + "\nThis runs automatically. You can cancel anytime."
                     }
                     val a = analyseGameData(
                         imported.states, imported.moves, imported.sans,
@@ -2252,40 +2244,27 @@ This runs automatically. You can cancel anytime."
         prefs.edit().putStringSet("reviewed_keys", reviewed).apply()
         saveMistakes(all)
         if (added > 0) batchStatusView.text = batchStatusView.text.toString() +
-            "
-$added new mistakes saved as puzzles."
+            "\n$added new mistakes saved as puzzles."
     }
 
     private fun improvementPlan(topType: String?, weakestPhase: String?): String {
         val typeFix = when (topType) {
-            "Hanging piece" -> "1. BLUNDER CHECK before every move: what is attacked, what checks/captures/threats exist? (Grandmaster Habits course)
-"
-            "Missed tactic" -> "1. Scan CHECKS, CAPTURES, THREATS every move. Drill fork/pin/skewer puzzles daily. (Tactics Mastery course)
-"
-            "Opening principle" -> "1. Develop knights/bishops, castle early, connect rooks. Learn ONE opening as White and Black. (Famous Openings course)
-"
-            "Endgame technique" -> "1. Drill Lucena bridge, Philidor wall, opposition until automatic. (Endgames course)
-"
-            "Positional / calculation" -> "1. List 2-3 candidate moves, calculate forcing lines to a quiet position. (Grandmaster Habits course)
-"
-            else -> "1. Keep reviewing every game. Your mistake count is already low.
-"
+            "Hanging piece" -> "1. BLUNDER CHECK before every move: what is attacked, what checks/captures/threats exist? (Grandmaster Habits course)\n"
+            "Missed tactic" -> "1. Scan CHECKS, CAPTURES, THREATS every move. Drill fork/pin/skewer puzzles daily. (Tactics Mastery course)\n"
+            "Opening principle" -> "1. Develop knights/bishops, castle early, connect rooks. Learn ONE opening as White and Black. (Famous Openings course)\n"
+            "Endgame technique" -> "1. Drill Lucena bridge, Philidor wall, opposition until automatic. (Endgames course)\n"
+            "Positional / calculation" -> "1. List 2-3 candidate moves, calculate forcing lines to a quiet position. (Grandmaster Habits course)\n"
+            else -> "1. Keep reviewing every game. Your mistake count is already low.\n"
         }
         val phaseFix = when (weakestPhase) {
-            "Opening" -> "2. Weakest phase: OPENING. First 10 moves: centre, develop, castle. No queen raids, no rook-pawn pushes.
-"
-            "Middlegame" -> "2. Weakest phase: MIDDLEGAME. Improve worst piece, find pawn breaks, attack weak squares.
-"
-            "Endgame" -> "2. Weakest phase: ENDGAME. Activate king and rook, push passed pawns, use opposition.
-"
-            else -> "2. Phases are balanced. Raise AI level and play longer games.
-"
+            "Opening" -> "2. Weakest phase: OPENING. First 10 moves: centre, develop, castle. No queen raids, no rook-pawn pushes.\n"
+            "Middlegame" -> "2. Weakest phase: MIDDLEGAME. Improve worst piece, find pawn breaks, attack weak squares.\n"
+            "Endgame" -> "2. Weakest phase: ENDGAME. Activate king and rook, push passed pawns, use opposition.\n"
+            else -> "2. Phases are balanced. Raise AI level and play longer games.\n"
         }
         return typeFix + phaseFix +
-            "3. Solve your mistake puzzles below (weakest type first), 15-20 minutes daily.
-" +
-            "4. Play 1 serious game daily vs AI, review it fully.
-" +
+            "3. Solve your mistake puzzles below (weakest type first), 15-20 minutes daily.\n" +
+            "4. Play 1 serious game daily vs AI, review it fully.\n" +
             "5. Re-run this batch analysis after 2 weeks. The top common mistake must fall."
     }
 
@@ -2442,16 +2421,12 @@ $added new mistakes saved as puzzles."
             if (it.userWhite) it.game.blackResult == "win" else it.game.whiteResult == "win" }
         val draws = n - wins - losses
         addCard(chessComLayout, "♚ Batch Report: $username",
-            "Games analysed: $n   Wins $wins   Losses $losses   Draws $draws
-" +
-                "Average accuracy: $avgAcc%
-" +
+            "Games analysed: $n   Wins $wins   Losses $losses   Draws $draws\n" +
+                "Average accuracy: $avgAcc%\n" +
                 "Per game average: ${(blunders * 10 / n) / 10.0} blunders, " +
-                "${(mistakes * 10 / n) / 10.0} mistakes, ${(inaccuracies * 10 / n) / 10.0} inaccuracies
-" +
+                "${(mistakes * 10 / n) / 10.0} mistakes, ${(inaccuracies * 10 / n) / 10.0} inaccuracies\n" +
                 "Totals: Brilliant !! ${totalCount("Brilliant")}   Excellent ! ${totalCount("Excellent")}   " +
-                "Best ★ ${totalCount("Best")}   Good ✓ ${totalCount("Good")}
-" +
+                "Best ★ ${totalCount("Best")}   Good ✓ ${totalCount("Good")}\n" +
                 "Inaccuracies ?! $inaccuracies   Mistakes ? $mistakes   Blunders ?? $blunders")
         // Common mistakes among ALL games
         val typeTotals = mutableMapOf<String, Int>()
@@ -2461,15 +2436,12 @@ $added new mistakes saved as puzzles."
         val maxType = sortedTypes.firstOrNull()?.value ?: 1
         val typeText = if (sortedTypes.isEmpty())
             "No mistakes over 100cp found. Excellent. Raise the level and play stronger opponents."
-        else sortedTypes.joinToString("
-") {
+        else sortedTypes.joinToString("\n") {
             it.key + ": " + it.value + "  " + "█".repeat((it.value * 16 / maxType).coerceAtLeast(1))
         }
         addCard(chessComLayout, "⚠ Common Mistakes (All Games)", typeText +
             (sortedTypes.firstOrNull()?.let {
-                "
-
-Your #1 repeated mistake: " + it.key + " (" + it.value + " times). Fix this first."
+                "\n\nYour #1 repeated mistake: " + it.key + " (" + it.value + " times). Fix this first."
             } ?: ""))
         // Weakest phase by average loss per move
         val phaseLoss = mutableMapOf<String, Int>(); val phaseCount = mutableMapOf<String, Int>()
@@ -2480,8 +2452,7 @@ Your #1 repeated mistake: " + it.key + " (" + it.value + " times). Fix this firs
         val phaseAvg = phaseCount.keys.associateWith {
             if ((phaseCount[it] ?: 0) == 0) 0 else (phaseLoss[it] ?: 0) / (phaseCount[it] ?: 1) }
         val weakestPhase = phaseAvg.maxByOrNull { it.value }?.key
-        val phaseText = listOf("Opening", "Middlegame", "Endgame").joinToString("
-") { ph ->
+        val phaseText = listOf("Opening", "Middlegame", "Endgame").joinToString("\n") { ph ->
             ph + ": avg loss " + (phaseAvg[ph] ?: 0) + "cp/move over " + (phaseCount[ph] ?: 0) + " moves" +
                 (if (ph == weakestPhase) "   ← WEAKEST" else "")
         }
@@ -2600,15 +2571,10 @@ Your #1 repeated mistake: " + it.key + " (" + it.value + " times). Fix this firs
         loadImportedGame(r.imported)
         reviewEntries = r.analysis.entries
         fun c(k: String) = r.analysis.counts[k] ?: 0
-        reviewView.text = "Chess.com game: " + r.imported.title + "
-" + r.imported.resultText +
-            "
-Your accuracy: ${r.analysis.accuracy}%   Blunders ??: ${c("Blunder")}   " +
-            "Mistakes ?: ${c("Mistake")}   Best ★: ${c("Best")}
-" +
-            "Replay with Prev / Next under the board. Cyan arrow = best move.
-
-" + r.analysis.moveText
+        reviewView.text = "Chess.com game: " + r.imported.title + "\n" + r.imported.resultText +
+            "\nYour accuracy: ${r.analysis.accuracy}%   Blunders ??: ${c("Blunder")}   " +
+            "Mistakes ?: ${c("Mistake")}   Best ★: ${c("Best")}\n" +
+            "Replay with Prev / Next under the board. Cyan arrow = best move.\n\n" + r.analysis.moveText
         showPage(Page.REVIEW)
         if (r.analysis.entries.isNotEmpty()) showReviewReplay(0)
     }
