@@ -1,6 +1,6 @@
 # Zen Chess
 
-Epic chess app. English interface. No internet. No API key. Everything runs on the phone.
+Epic chess app. English interface. No API key. Engine, courses and puzzles run on the phone; internet is used only to fetch your public Chess.com games by username.
 
 ## Features
 - Play vs AI: 5 levels, Beginner 500 to Grandmaster 2400+
@@ -11,7 +11,12 @@ Epic chess app. English interface. No internet. No API key. Everything runs on t
 - Undo takes back the AI move so you can play that move yourself; AI then continues
 - Take Back button in Review as well
 - Resign, flip board, play as White or Black
-- Game review: accuracy, every move Best / Mistake / Blunder, engine best move shown
+- Game review: accuracy plus move-by-move board replay (Prev / Next under the
+  board) for your own games and imported Chess.com / PGN games. Symbol badge on
+  the played piece: Brilliant !!, Excellent !, Best ★, Good ✓, Inaccuracy ?!,
+  Mistake ?, Blunder ??. Cyan arrow shows the best move, explanation per move
+  (why it hurts, what the best move does, tactic/threat, plan), and 10-Step Plan
+  shows the engine principal variation up to 10 moves ahead.
 - Mistakes recorded on the phone; puzzles are generated from your own mistakes first
 - Built-in puzzles by weakness type: Opening, Tactics, Endgame, Blunder
 - Free grandmaster courses: Famous Openings (Italian, Sicilian, London, Queen's Gambit,
@@ -23,20 +28,35 @@ Epic chess app. English interface. No internet. No API key. Everything runs on t
   Carlsen squeeze, Tal sacrifices, Capablanca simplicity
 - GM Student Path course: daily pro routine, mistake-data puzzle plan, 90-day plan,
   honest rating milestones (GM takes years, no guarantee)
+- Course popups: tap a course title for its overview; tap a lesson for a full
+  explanation popup (what/why, key ideas, plan steps, common mistakes, example
+  moves), then Play The Move. Correct move shows a recap popup with Next Lesson.
+  All 38 lessons have detailed explanations. Puzzles show explanation popups
+  after solving or missing.
+- Import review (Review tab): paste a PGN from Chess.com Share / Download PGN,
+  choose Review As White or Black, get accuracy, Best/Mistake/Blunder per move,
+  and mistakes saved as puzzles. No login needed.
+- Import FEN: load any position, see evaluation, top 3 candidate moves and best
+  move, explore moves on the board, or play vs AI from that position.
+- My Chess.com Games: enter your Chess.com username only (password is NEVER
+  needed or asked). The app uses the Chess.com public API
+  (api.chess.com/pub/player/{username}/games/archives), lists your latest games
+  (date, opponent, result, time class), and tapping one reviews the full game
+  with mistakes saved as puzzles. Internet permission is used only for this.
 - Progress, record and mistakes saved locally on the phone
 
 ## Build the APK (GitHub Actions)
 1. Create a new GitHub repository named `zen-chess` (public or private, empty).
-2. Download `Zen Chess app.zip` on the phone.
+2. Download `Zen Chess app v3.zip` on the phone.
 3. In Termux, run one command at a time:
 
 ```
 cd ~
 git clone https://github.com/bakenekowild-oss/zen-chess.git
 cd ~/zen-chess
-unzip -o ~/storage/downloads/"Zen Chess app v2.zip"
+unzip -o ~/storage/downloads/"Zen Chess app v3.zip"
 git add -A
-git commit -m "Zen Chess v2 stronger engine"
+git commit -m "Zen Chess v3 course popups and import review"
 git push
 ```
 
@@ -54,4 +74,5 @@ git push
   contempt at top levels so the AI fights for the win instead of easy draws.
   Lower levels pick among near-best moves, never randomly hang material.
 - Hint and review always use full-depth best moves. Only the AI opponent is weakened by level.
-- No data leaves the phone.
+- No data leaves the phone, except the Chess.com username you type, sent only to
+  api.chess.com to fetch your public games. No password is ever asked or stored.

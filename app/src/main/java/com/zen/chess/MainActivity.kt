@@ -2,12 +2,14 @@ package com.zen.chess
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -17,17 +19,25 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.random.Random
 
 class MainActivity : Activity() {
 
-    private enum class Mode { PLAY, PUZZLE, LESSON }
+    private enum class Mode { PLAY, PUZZLE, LESSON, ANALYSIS }
     private enum class Tab { PLAY, REVIEW, PUZZLES, COURSES }
 
     private val prefs by lazy { getSharedPreferences("zen_chess", Context.MODE_PRIVATE) }
@@ -47,6 +57,26 @@ class MainActivity : Activity() {
     private var gameResult: String = ""
     private var reviewedHash: Int = 0
 
+    // Review replay
+    private data class ReviewEntry(
+        val moveNumber: Int,
+        val whiteMoved: Boolean,
+        val san: String,
+        val bestSan: String,
+        val label: String,
+        val symbol: String,
+        val loss: Int,
+        val stateBefore: ChessState,
+        val stateAfter: ChessState,
+        val played: Move,
+        val best: Move?,
+        val explanation: String,
+        var plan: String? = null
+    )
+    private var reviewEntries: List<ReviewEntry> = emptyList()
+    private var reviewIndex: Int = -1
+    private var reviewReplayActive: Boolean = false
+
     // Settings
     private var vsAi: Boolean = true
     private var level: Int = 3
@@ -63,6 +93,9 @@ class MainActivity : Activity() {
     private var puzzleFromMistake: Boolean = false
     private var currentLesson: Lesson? = null
     private var currentLessonKey: String = ""
+    private var currentCourseIndex: Int = 0
+    private var currentLessonIndex: Int = 0
+    private val analysisHistory = mutableListOf<ChessState>()
 
     // Views
     private lateinit var boardView: BoardView
@@ -71,12 +104,15 @@ class MainActivity : Activity() {
     private lateinit var turnView: TextView
     private lateinit var moveListView: TextView
     private lateinit var reviewView: TextView
+    private lateinit var reviewDetailView: TextView
+    private lateinit var replayRow: LinearLayout
     private lateinit var puzzleView: TextView
     private lateinit var coursesLayout: LinearLayout
     private lateinit var playPanel: LinearLayout
     private lateinit var reviewPanel: LinearLayout
     private lateinit var puzzlePanel: LinearLayout
     private lateinit var coursesPanel: LinearLayout
+    private lateinit var scrollView: ScrollView
     private lateinit var modeButton: Button
     private lateinit var levelButton: Button
     private lateinit var colorButton: Button
@@ -177,6 +213,21 @@ class MainActivity : Activity() {
         boardView.layoutParams = LinearLayout.LayoutParams(boardSize, boardSize)
         root.addView(boardView)
 
+        // Review replay controls, directly under the board
+        replayRow = LinearLayout(this)
+        replayRow.orientation = LinearLayout.HORIZONTAL
+        replayRow.setPadding(0, dp(10), 0, 0)
+        replayRow.visibility = View.GONE
+        replayRow.addView(actionButton("◀ Prev") { showReviewReplay(reviewIndex - 1) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        replayRow.addView(actionButton("Next ▶") { showReviewReplay(reviewIndex + 1) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        replayRow.addView(actionButton("10-Step Plan", true) { showReviewPlan() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+        replayRow.addView(actionButton("Exit Replay") { exitReviewReplay() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
+        root.addView(replayRow)
+
         // Controls row 1
         val row1 = LinearLayout(this)
         row1.orientation = LinearLayout.HORIZONTAL
@@ -238,7 +289,36 @@ class MainActivity : Activity() {
             undo()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         reviewPanel.addView(reviewButtons)
-        reviewView = label("Finish or resign a game, then analyse. Every move is classified Best, Mistake or Blunder with the engine best move. Mistakes are saved and become your puzzles.", 14f, Color.parseColor("#E8F0FF"))
+        val importButtons = LinearLayout(this)
+        importButtons.orientation = LinearLayout.HORIZONTAL
+        importButtons.setPadding(0, dp(8), 0, 0)
+        importButtons.addView(actionButton("Import PGN") { importPgnPopup() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        importButtons.addView(actionButton("Import FEN") { importFenPopup() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        importButtons.addView(actionButton("Chess.com Games") { chessComPopup() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        reviewPanel.addView(importButtons)
+        val replayButtons = LinearLayout(this)
+        replayButtons.orientation = LinearLayout.HORIZONTAL
+        replayButtons.setPadding(0, dp(8), 0, 0)
+        replayButtons.addView(actionButton("◀ Prev Move") { showReviewReplay(reviewIndex - 1); scrollToTop() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        replayButtons.addView(actionButton("Next Move ▶") { showReviewReplay(reviewIndex + 1); scrollToTop() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        replayButtons.addView(actionButton("10-Step Plan") { showReviewPlan() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
+        reviewPanel.addView(replayButtons)
+        reviewDetailView = label(
+            "After analysis, replay the game move by move: Prev / Next under the board, " +
+                "symbol on the played piece (Brilliant !!, Excellent !, Best ★, Good ✓, " +
+                "Inaccuracy ?!, Mistake ?, Blunder ??), cyan arrow shows the best move, " +
+                "and 10-Step Plan shows the engine line up to 10 moves ahead.",
+            14f, Color.parseColor("#C6FF00")
+        )
+        reviewDetailView.setPadding(0, dp(10), 0, 0)
+        reviewPanel.addView(reviewDetailView)
+        reviewView = label("Finish or resign a game, then analyse. Or import a game: paste PGN, load a FEN position, or fetch your Chess.com games with username only (password never needed). Every move is classified Best, Mistake or Blunder with the engine best move. Mistakes are saved and become your puzzles.", 14f, Color.parseColor("#E8F0FF"))
         reviewView.setPadding(0, dp(8), 0, 0)
         reviewPanel.addView(reviewView)
         root.addView(reviewPanel)
@@ -264,9 +344,9 @@ class MainActivity : Activity() {
         coursesPanel.addView(coursesLayout)
         root.addView(coursesPanel)
 
-        val scroll = ScrollView(this)
-        scroll.addView(root)
-        setContentView(scroll)
+        scrollView = ScrollView(this)
+        scrollView.addView(root)
+        setContentView(scrollView)
 
         updateSettingButtons()
         buildCourses()
@@ -344,6 +424,7 @@ class MainActivity : Activity() {
         reviewedHash = 0
         thinking = false
         manualOverride = false
+        clearReviewReplay()
         if (vsAi) whiteBottom = userWhite
         refresh()
         setStatus(
@@ -512,6 +593,17 @@ class MainActivity : Activity() {
      * In 2-player mode it takes back one move.
      */
     private fun undo() {
+        if (mode == Mode.ANALYSIS) {
+            if (thinking || analysisHistory.isEmpty()) return
+            displayState = analysisHistory.removeAt(analysisHistory.lastIndex)
+            lastMove = null
+            hintMove = null
+            selectedSquare = -1
+            refresh()
+            setStatus("Analysis move taken back. " +
+                (if (displayState.whiteToMove) "White" else "Black") + " to move.")
+            return
+        }
         if (mode != Mode.PLAY || thinking || historyStates.isEmpty()) return
         val lastMoverWhite = !gameState.whiteToMove
         val lastWasAi = vsAi && lastMoverWhite != userWhite
@@ -538,11 +630,15 @@ class MainActivity : Activity() {
     }
 
     private fun showHint() {
-        if (mode != Mode.PLAY || thinking || gameOver) return
-        if (vsAi && gameState.whiteToMove != userWhite && !manualOverride) return
+        if (thinking) return
+        if (mode == Mode.ANALYSIS) {
+            // fall through: hint for side to move in imported position
+        } else if (mode != Mode.PLAY || gameOver) return
+        if (mode == Mode.PLAY && vsAi && gameState.whiteToMove != userWhite && !manualOverride) return
         thinking = true
         refresh()
-        val snapshot = gameState.copy()
+        val snapshot = (if (mode == Mode.ANALYSIS) displayState else gameState).copy()
+        val hintMode = mode
         executor.execute {
             // Hint always uses deepest timed search, never the weakened AI picker.
             val hint = ChessEngine.hint(snapshot, 2500L)
@@ -550,7 +646,7 @@ class MainActivity : Activity() {
             val best = hint.best
             handler.post {
                 thinking = false
-                if (best != null && mode == Mode.PLAY) {
+                if (best != null && (mode == Mode.PLAY || mode == Mode.ANALYSIS) && mode == hintMode) {
                     hintMove = best
                     val san = ChessEngine.san(snapshot, best)
                     val tacticText = if (hint.tactic != null) " " + hint.tactic + "!" else ""
@@ -592,6 +688,8 @@ class MainActivity : Activity() {
             Mode.PLAY -> turnText()
             Mode.PUZZLE -> "Puzzle: " + (if (displayState.whiteToMove) "White" else "Black") + " to move. Find the best move."
             Mode.LESSON -> "Lesson: play the move from the lesson."
+            Mode.ANALYSIS -> "Analysis: " + (if (displayState.whiteToMove) "White" else "Black") +
+                " to move. Tap pieces to explore, Hint for best move."
         }
         turnView.setTextColor(
             if (thinking) Color.parseColor("#00E5FF") else Color.parseColor("#C6FF00")
@@ -633,6 +731,19 @@ class MainActivity : Activity() {
             }
             Mode.LESSON -> {
                 handleMoveInput(displayState, square) { move -> checkLessonMove(move) }
+            }
+            Mode.ANALYSIS -> {
+                handleMoveInput(displayState, square) { move ->
+                    analysisHistory.add(displayState.copy())
+                    val san = ChessEngine.san(displayState, move)
+                    displayState = ChessEngine.makeMove(displayState, move)
+                    lastMove = move
+                    hintMove = null
+                    selectedSquare = -1
+                    refresh()
+                    setStatus("Analysis move: $san. " +
+                        (if (displayState.whiteToMove) "White" else "Black") + " to move.")
+                }
             }
         }
     }
@@ -730,18 +841,37 @@ class MainActivity : Activity() {
 
     private fun analyseGame() {
         if (historyMoves.isEmpty()) {
-            reviewView.text = "No moves to analyse yet. Play a game first."
+            reviewView.text = "No moves to analyse yet. Play a game, or import a PGN, FEN or Chess.com game."
+            return
+        }
+        analyseInternal(
+            historyStates.map { it.copy() }, historyMoves.toList(), historySans.toList(),
+            analyseWhite = userWhite, analyseBoth = !vsAi,
+            headerPrefix = "",
+            dedupeKey = "local:" + historySans.hashCode()
+        )
+    }
+
+    private fun analyseInternal(
+        statesIn: List<ChessState>,
+        movesIn: List<Move>,
+        sansIn: List<String>,
+        analyseWhite: Boolean,
+        analyseBoth: Boolean,
+        headerPrefix: String,
+        dedupeKey: String
+    ) {
+        if (movesIn.isEmpty()) {
+            reviewView.text = "No moves to analyse yet."
             return
         }
         if (thinking) return
         thinking = true
         reviewView.text = "Analysing every move with deep engine search..."
         refresh()
-        val states = historyStates.map { it.copy() }
-        val moves = historyMoves.toList()
-        val sans = historySans.toList()
-        val analyseWhite = userWhite
-        val analyseBoth = !vsAi
+        val states = statesIn.map { it.copy() }
+        val moves = movesIn.toList()
+        val sans = sansIn.toList()
         executor.execute {
             val sb = StringBuilder()
             var totalLoss = 0
@@ -749,37 +879,65 @@ class MainActivity : Activity() {
             var bestCount = 0
             var mistakeCount = 0
             var blunderCount = 0
+            var brilliantCount = 0
+            var excellentCount = 0
+            var goodCount = 0
+            var inaccuracyCount = 0
+            val entries = mutableListOf<ReviewEntry>()
+            var whiteLoss = 0; var whiteMoves = 0
+            var blackLoss = 0; var blackMoves = 0
             val newMistakes = mutableListOf<MistakeRecord>()
             for (i in moves.indices) {
                 val state = states[i]
                 val played = moves[i]
                 val isAnalysedSide = analyseBoth || state.whiteToMove == analyseWhite
-                val (bestScore, bestMove, _) = ChessEngine.searchTimed(state, 250L, 32, contempt = 10)
+                val (bestScore, bestMove, _) = ChessEngine.searchTimed(state, 220L, 32, contempt = 10)
                 val playedScore = ChessEngine.moveScore(state, played, 4)
                 val loss = if (state.whiteToMove) {
                     (bestScore - playedScore).coerceIn(0, 2000)
                 } else {
                     (playedScore - bestScore).coerceIn(0, 2000)
                 }
-                val label = when {
-                    loss <= 50 -> "Best"
-                    loss <= 200 -> "Mistake"
-                    else -> "Blunder"
-                }
+                if (state.whiteToMove) { whiteLoss += loss; whiteMoves++ }
+                else { blackLoss += loss; blackMoves++ }
+                val (label, symbol) = classifyLabel(state, played, loss, bestScore)
                 val moveNo = i / 2 + 1
                 val side = if (state.whiteToMove) "White" else "Black"
                 sb.append(moveNo).append(if (state.whiteToMove) ". " else "... ")
-                    .append(sans[i]).append("  [").append(side).append("]  ").append(label)
-                if (label != "Best" && bestMove != null) {
+                    .append(sans[i]).append(" ").append(symbol)
+                    .append("  [").append(side).append("]  ").append(label)
+                if (loss > 50 && bestMove != null) {
                     sb.append("  best was ").append(ChessEngine.san(state, bestMove))
                     sb.append(" - ").append(explainMistake(state, played, bestMove, moveNo))
                 }
                 sb.append("  (loss ").append(loss).append("cp)\n")
+                entries.add(
+                    ReviewEntry(
+                        moveNumber = moveNo,
+                        whiteMoved = state.whiteToMove,
+                        san = sans[i],
+                        bestSan = bestMove?.let { ChessEngine.san(state, it) } ?: sans[i],
+                        label = label,
+                        symbol = symbol,
+                        loss = loss,
+                        stateBefore = state.copy(),
+                        stateAfter = ChessEngine.makeMove(state, played),
+                        played = played,
+                        best = bestMove,
+                        explanation = explainReviewMove(
+                            state, played, bestMove, label, loss, moveNo, bestScore, playedScore
+                        )
+                    )
+                )
                 if (isAnalysedSide) {
                     analysed++
                     totalLoss += loss
                     when (label) {
+                        "Brilliant" -> brilliantCount++
+                        "Excellent" -> excellentCount++
                         "Best" -> bestCount++
+                        "Good" -> goodCount++
+                        "Inaccuracy" -> inaccuracyCount++
                         "Mistake" -> mistakeCount++
                         else -> blunderCount++
                     }
@@ -793,24 +951,210 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val accuracy = if (analysed == 0) 100
-            else (100 - (totalLoss / analysed) / 4).coerceIn(0, 100)
-            val header = "Accuracy: $accuracy%   Best: $bestCount   Mistakes: $mistakeCount   Blunders: $blunderCount\n" +
-                "Mistakes saved: ${newMistakes.size}. Open Puzzles to train them.\n\n"
+            fun accuracyOf(lossSum: Int, count: Int): Int =
+                if (count == 0) 100 else (100 - (lossSum / count) / 4).coerceIn(0, 100)
+            val accuracy = accuracyOf(totalLoss, analysed)
+            val header = headerPrefix +
+                "Your accuracy: $accuracy%   Brilliant !!: $brilliantCount   Excellent !: $excellentCount   Best ★: $bestCount   Good ✓: $goodCount\n" +
+                "Inaccuracies ?!: $inaccuracyCount   Mistakes ?: $mistakeCount   Blunders ??: $blunderCount\n" +
+                "Replay: use Prev / Next under the board. Symbol shows on the played piece, cyan arrow is the best move.\n" +
+                "White accuracy: ${accuracyOf(whiteLoss, whiteMoves)}%   Black accuracy: ${accuracyOf(blackLoss, blackMoves)}%\n" +
+                "Mistakes saved for puzzles: ${newMistakes.size}. Open Puzzles to train them.\n\n"
             handler.post {
                 thinking = false
-                val hash = sans.hashCode()
-                if (hash != reviewedHash) {
-                    reviewedHash = hash
+                val reviewed = (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).toMutableSet()
+                if (dedupeKey !in reviewed) {
+                    reviewed.add(dedupeKey)
+                    prefs.edit().putStringSet("reviewed_keys", reviewed).apply()
                     val all = loadMistakes()
                     all.addAll(newMistakes)
                     saveMistakes(all)
                 }
                 reviewView.text = header + sb.toString()
+                reviewEntries = entries
                 refresh()
+                if (entries.isNotEmpty()) showReviewReplay(0)
             }
         }
     }
+
+
+    // ---------- Review replay ----------
+
+    private fun clearReviewReplay() {
+        reviewReplayActive = false
+        reviewEntries = emptyList()
+        reviewIndex = -1
+        if (::replayRow.isInitialized) replayRow.visibility = View.GONE
+    }
+
+    private fun classifyLabel(
+        state: ChessState, played: Move, loss: Int, bestScore: Int
+    ): Pair<String, String> {
+        val next = ChessEngine.makeMove(state, played)
+        val moverScore = if (state.whiteToMove) bestScore else -bestScore
+        val values = intArrayOf(0, 100, 320, 330, 500, 900, 0)
+        val movedValue = values[kotlin.math.abs(next.board[played.to])]
+        val capturedValue = values[kotlin.math.abs(state.board[played.to])]
+        val sacrifice = movedValue >= 300 && capturedValue < movedValue - 150 &&
+            ChessEngine.isAttacked(next, played.to, !state.whiteToMove)
+        val tactic = ChessEngine.detectTactic(state, played)
+        val brilliant = loss <= 30 && (
+            ChessEngine.isCheckmate(next) ||
+                (sacrifice && moverScore >= 50) ||
+                (tactic in setOf("Fork", "Pin", "Skewer", "Discovered check", "Checkmate") &&
+                    moverScore >= 150)
+            )
+        return when {
+            brilliant -> "Brilliant" to "!!"
+            loss <= 15 -> "Excellent" to "!"
+            loss <= 50 -> "Best" to "★"
+            loss <= 100 -> "Good" to "✓"
+            loss <= 200 -> "Inaccuracy" to "?!"
+            loss <= 400 -> "Mistake" to "?"
+            else -> "Blunder" to "??"
+        }
+    }
+
+    private fun explainReviewMove(
+        state: ChessState, played: Move, best: Move?, label: String,
+        loss: Int, moveNumber: Int, bestScore: Int, playedScore: Int
+    ): String {
+        val sb = StringBuilder()
+        val playedSan = ChessEngine.san(state, played)
+        val tacticPlayed = ChessEngine.detectTactic(state, played)
+        when (label) {
+            "Brilliant" -> sb.append("Brilliant move. ")
+                .append(tacticPlayed?.let { "It creates a $it tactic" } ?: "It sacrifices material")
+                .append(" and the engine confirms it wins. This is the kind of move to remember.")
+            "Excellent", "Best" -> sb.append("Top engine move. ")
+                .append(tacticPlayed?.let { "It uses a $it idea. " } ?: "")
+                .append(explainHint(state, played))
+            "Good" -> sb.append("Good move, close to the engine choice. No real damage done.")
+            else -> {
+                sb.append("Why it hurts: ")
+                if (best != null) sb.append(explainMistake(state, played, best, moveNumber))
+                else sb.append("it gives away evaluation for no compensation.")
+            }
+        }
+        if (best != null && best.uci() != played.uci()) {
+            val bestSan = ChessEngine.san(state, best)
+            val tacticBest = ChessEngine.detectTactic(state, best)
+            sb.append("\nBest move ").append(bestSan).append(": ")
+                .append(explainHint(state, best))
+            if (tacticBest != null) sb.append(" Tactic: ").append(tacticBest).append(".")
+            sb.append(" The cyan arrow on the board shows it.")
+        } else if (best != null) {
+            sb.append("\nYou found the best move. The cyan arrow confirms it.")
+        }
+        val pieceCount = state.board.count { it != 0 }
+        sb.append("\nPlan from here: ")
+        sb.append(
+            when {
+                moveNumber <= 10 -> "develop pieces, control the centre, castle, connect rooks. Do not move the same piece twice without a reason."
+                pieceCount <= 12 -> "activate king and rook, push passed pawns, cut off the enemy king, use opposition and Lucena/Philidor technique."
+                else -> "improve your worst piece, attack the weakest pawn or square, look for forks, pins and discovered attacks before quiet moves."
+            }
+        )
+        sb.append("\nEval: best line ").append(formatEval(bestScore))
+            .append(", your move ").append(formatEval(playedScore))
+            .append(" (loss ").append(loss).append("cp).")
+        return sb.toString()
+    }
+
+    private fun showReviewReplay(index: Int) {
+        if (reviewEntries.isEmpty()) {
+            setStatus("Analyse a game first, then use Prev and Next to replay it move by move.")
+            return
+        }
+        reviewIndex = index.coerceIn(0, reviewEntries.lastIndex)
+        val e = reviewEntries[reviewIndex]
+        reviewReplayActive = true
+        if (::replayRow.isInitialized) replayRow.visibility = View.VISIBLE
+        mode = Mode.PLAY
+        displayState = e.stateAfter.copy()
+        lastMove = e.played
+        hintMove = e.best
+        selectedSquare = -1
+        val moveLabel = e.moveNumber.toString() + (if (e.whiteMoved) ". " else "... ") +
+            e.san + " " + e.symbol + " " + e.label
+        val detail = "Move " + (reviewIndex + 1) + " of " + reviewEntries.size + ": " + moveLabel +
+            "\nBest move: " + e.bestSan + " (cyan arrow)\n\n" + e.explanation +
+            (e.plan?.let { "\n\n10-STEP PLAN (engine principal variation)\n$it" }
+                ?: "\n\nTap 10-Step Plan to see the engine line up to 10 moves ahead.")
+        if (::reviewDetailView.isInitialized) reviewDetailView.text = detail
+        refresh()
+        turnView.text = moveLabel + "  (" + (reviewIndex + 1) + "/" + reviewEntries.size + ")"
+        setStatus(e.symbol + " " + e.label + ": " + e.san + ". Best was " + e.bestSan +
+            ". Full explanation is in the Review panel below.")
+    }
+
+    private fun exitReviewReplay() {
+        clearReviewReplay()
+        displayState = gameState
+        lastMove = historyMoves.lastOrNull()
+        hintMove = null
+        selectedSquare = -1
+        if (::reviewDetailView.isInitialized) {
+            reviewDetailView.text = "Replay closed. Analyse a game to replay it move by move with symbols, best-move arrows and explanations."
+        }
+        refresh()
+        setStatus(turnText())
+    }
+
+    private fun showReviewPlan() {
+        if (!reviewReplayActive || reviewIndex < 0 || thinking) return
+        val e = reviewEntries[reviewIndex]
+        if (e.plan != null) {
+            showPopup("10-Step Plan", "Best line from before " + e.san + ":\n\n" + e.plan +
+                "\n\nTeaching point: follow the forcing moves first (checks, captures, threats), " +
+                "then improve the worst piece. This is the engine principal variation, up to 10 moves ahead.",
+                "Back To Board", { scrollToTop() }, bodyHeightDp = 360)
+            return
+        }
+        thinking = true
+        setStatus("Calculating 10-step plan with deep engine search...")
+        refresh()
+        val startState = e.stateBefore.copy()
+        val firstBest = e.best
+        executor.execute {
+            var state = startState
+            val parts = mutableListOf<String>()
+            var ply = 0
+            while (ply < 10) {
+                val legal = ChessEngine.legalMoves(state)
+                if (legal.isEmpty()) {
+                    parts.add(
+                        if (ChessEngine.inCheck(state, state.whiteToMove)) "Checkmate."
+                        else "Stalemate."
+                    )
+                    break
+                }
+                val move = if (ply == 0 && firstBest != null &&
+                    legal.any { it.uci() == firstBest.uci() }) {
+                    legal.first { it.uci() == firstBest.uci() }
+                } else {
+                    ChessEngine.searchTimed(state, 200L, 32, contempt = 10).second ?: legal[0]
+                }
+                val moveNo = state.fullmove
+                val prefix = if (state.whiteToMove) "$moveNo. " else "$moveNo... "
+                parts.add(prefix + ChessEngine.san(state, move))
+                state = ChessEngine.makeMove(state, move)
+                ply++
+            }
+            val planText = parts.joinToString("  ")
+            handler.post {
+                thinking = false
+                e.plan = planText
+                showReviewReplay(reviewIndex)
+                showPopup("10-Step Plan", "Best line from before " + e.san + ":\n\n" + planText +
+                    "\n\nTeaching point: follow the forcing moves first (checks, captures, threats), " +
+                    "then improve the worst piece. This is the engine principal variation, up to 10 moves ahead.",
+                    "Back To Board", { scrollToTop() }, bodyHeightDp = 360)
+            }
+        }
+    }
+
 
     // ---------- Puzzles ----------
 
@@ -821,6 +1165,7 @@ class MainActivity : Activity() {
     }
 
     private fun nextPuzzle() {
+        clearReviewReplay()
         val mistakes = loadMistakes()
         val solvedKeys = prefs.getStringSet("puzzle_solved", emptySet()) ?: emptySet()
         val unsolvedMistakes = mistakes.filter { it.fen !in solvedKeys }
@@ -867,6 +1212,7 @@ class MainActivity : Activity() {
 
     private fun checkPuzzleMove(move: Move) {
         val p = currentPuzzle ?: return
+        val fromMistake = puzzleFromMistake
         val state = displayState
         thinking = true
         refresh()
@@ -877,6 +1223,12 @@ class MainActivity : Activity() {
             val correct = move.uci() == p.solutionUci || loss <= 60
             handler.post {
                 thinking = false
+                selectedSquare = -1
+                val playedSan = ChessEngine.san(state, move)
+                val solutionMove = ChessEngine.legalMoves(state)
+                    .firstOrNull { it.uci() == p.solutionUci }
+                val solutionSan = solutionMove?.let { ChessEngine.san(state, it) } ?: p.solutionUci
+                val explanation = if (p.explanation.isNotEmpty()) p.explanation else p.hint
                 if (correct) {
                     displayState = ChessEngine.makeMove(state, move)
                     lastMove = move
@@ -887,20 +1239,42 @@ class MainActivity : Activity() {
                         .putStringSet("puzzle_solved", solved)
                         .putInt("puzzles_solved_count", prefs.getInt("puzzles_solved_count", 0) + 1)
                         .apply()
-                    puzzleView.text = "Correct. " + ChessEngine.san(state, move) +
-                        " is the best move.\nTap Next Puzzle to continue."
+                    puzzleView.text = "Correct. $playedSan is the best move.\nTap Next Puzzle to continue."
                     setStatus("Puzzle solved.")
+                    refresh()
+                    showPopup(
+                        "Correct - " + p.title,
+                        "You played $playedSan. Best move: $solutionSan.\n" +
+                            "Type: " + p.type + (if (fromMistake) " (from your own game)" else "") +
+                            "\n\nWHY IT WORKS\n" + explanation,
+                        "Next Puzzle", { nextPuzzle(); scrollToTop() },
+                        "Back To Game", { backToGame() },
+                        bodyHeightDp = 360
+                    )
                 } else {
                     setStatus("Not the best move. Try again. " + p.hint)
-                    puzzleView.text = p.title + "\nWrong move. Think about checks, captures and threats, then try again."
+                    puzzleView.text = p.title +
+                        "\nWrong move. Think about checks, captures and threats, then try again."
+                    refresh()
+                    showPopup(
+                        "Not The Best Move",
+                        "You played $playedSan. That is not the winning idea here.\n\n" +
+                            "THINK ABOUT THIS\n" + p.hint + "\n\n" +
+                            "Pattern type: " + p.type +
+                            ". Look at checks first, then captures, then threats. " +
+                            "What is undefended? What square is weak? Is the king trapped?",
+                        "Try Again", { scrollToTop() },
+                        "Show Hint Arrow", { puzzleHint(); scrollToTop() },
+                        bodyHeightDp = 320
+                    )
                 }
-                selectedSquare = -1
-                refresh()
             }
         }
     }
 
+
     private fun backToGame() {
+        clearReviewReplay()
         mode = Mode.PLAY
         displayState = gameState
         if (vsAi) whiteBottom = userWhite
@@ -913,28 +1287,695 @@ class MainActivity : Activity() {
         maybeAiMove()
     }
 
+    // ---------- Popups ----------
+
+    private fun scrollToTop() {
+        if (::scrollView.isInitialized) scrollView.post { scrollView.smoothScrollTo(0, 0) }
+    }
+
+    private fun showPopup(
+        title: String,
+        body: String,
+        primaryLabel: String,
+        onPrimary: () -> Unit,
+        secondaryLabel: String? = null,
+        onSecondary: (() -> Unit)? = null,
+        bodyHeightDp: Int = 430
+    ) {
+        val bodyView = label(body, 15f, Color.parseColor("#E8F0FF"))
+        bodyView.setLineSpacing(0f, 1.18f)
+        showCustomPopup(title, bodyView, primaryLabel, onPrimary, secondaryLabel, onSecondary, bodyHeightDp)
+    }
+
+    private fun showCustomPopup(
+        title: String,
+        content: View,
+        primaryLabel: String,
+        onPrimary: () -> Unit,
+        secondaryLabel: String? = null,
+        onSecondary: (() -> Unit)? = null,
+        contentHeightDp: Int = 430
+    ) {
+        if (isFinishing) return
+        val container = LinearLayout(this)
+        container.orientation = LinearLayout.VERTICAL
+        container.background = glass(Color.parseColor("#0D1322"), Color.parseColor("#00E5FF"), 20f)
+        container.setPadding(dp(18), dp(16), dp(18), dp(14))
+        val titleView = label(title, 20f, Color.parseColor("#C6FF00"), true)
+        titleView.setPadding(0, 0, 0, dp(10))
+        container.addView(titleView)
+        val scroll = ScrollView(this)
+        scroll.addView(content)
+        container.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(contentHeightDp))
+        )
+        val dialog = AlertDialog.Builder(this).setView(container).create()
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(0, dp(12), 0, 0)
+        if (secondaryLabel != null && onSecondary != null) {
+            row.addView(actionButton(secondaryLabel) {
+                dialog.dismiss()
+                onSecondary()
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        row.addView(actionButton(primaryLabel, true) {
+            dialog.dismiss()
+            onPrimary()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        container.addView(row)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+    }
+
+    private fun editBox(hintText: String, initial: String, lines: Int): EditText {
+        val e = EditText(this)
+        e.hint = hintText
+        e.setText(initial)
+        e.setTextColor(Color.parseColor("#E8F0FF"))
+        e.setHintTextColor(Color.parseColor("#7E8DB0"))
+        e.textSize = 14f
+        e.background = glass(Color.parseColor("#141B2E"), Color.parseColor("#2E4A6B"), 12f)
+        e.setPadding(dp(12), dp(10), dp(12), dp(10))
+        e.minLines = lines
+        e.gravity = Gravity.TOP or Gravity.START
+        if (lines > 1) {
+            e.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        return e
+    }
+
+    // ---------- Import: PGN / FEN / Chess.com ----------
+
+    private data class ImportedGame(
+        val title: String,
+        val states: List<ChessState>,
+        val moves: List<Move>,
+        val sans: List<String>,
+        val finalState: ChessState,
+        val resultText: String
+    )
+
+    private data class ChessComGame(
+        val pgn: String,
+        val whiteName: String,
+        val blackName: String,
+        val whiteResult: String,
+        val blackResult: String,
+        val endTimeSec: Long,
+        val timeClass: String,
+        val url: String
+    )
+
+    private fun parsePgn(pgnRaw: String): ImportedGame? {
+        val headers = mutableMapOf<String, String>()
+        val headerRegex = Regex("""\[(\w+)\s+"([^"]*)"\]""")
+        for (m in headerRegex.findAll(pgnRaw)) headers[m.groupValues[1]] = m.groupValues[2]
+        var movetext = headerRegex.replace(pgnRaw, " ")
+        // Remove comments and variations (nested).
+        movetext = Regex("""\{[^}]*\}""").replace(movetext, " ")
+        val noVariations = StringBuilder()
+        var depth = 0
+        for (ch in movetext) {
+            when {
+                ch == '(' -> depth++
+                ch == ')' -> if (depth > 0) depth--
+                depth == 0 -> noVariations.append(ch)
+            }
+        }
+        movetext = noVariations.toString()
+        movetext = Regex("""\$\d+""").replace(movetext, " ")
+        movetext = Regex(""";\s*[^\n]*""").replace(movetext, " ")
+        val startFen = headers["FEN"]
+        var state = if (startFen != null) {
+            if (!isValidFen(startFen)) return null
+            ChessEngine.fromFen(startFen)
+        } else ChessEngine.startPosition()
+        val states = mutableListOf<ChessState>()
+        val moves = mutableListOf<Move>()
+        val sans = mutableListOf<String>()
+        val results = setOf("1-0", "0-1", "1/2-1/2", "*")
+        for (rawToken in movetext.split(Regex("""\s+"""))) {
+            var token = rawToken.trim()
+            if (token.isEmpty()) continue
+            // Strip move numbers like 12. or 12... possibly attached: 12.e4
+            token = token.replace(Regex("""^\d+\.(\.\.)?"""), "")
+            if (token.isEmpty() || token in results) continue
+            val move = sanToMove(state, token) ?: return null
+            states.add(state.copy())
+            sans.add(ChessEngine.san(state, move))
+            moves.add(move)
+            state = ChessEngine.makeMove(state, move)
+        }
+        if (moves.isEmpty()) return null
+        val white = headers["White"] ?: "White"
+        val black = headers["Black"] ?: "Black"
+        val result = headers["Result"] ?: "*"
+        val date = headers["Date"] ?: headers["UTCDate"] ?: ""
+        val title = "$white vs $black" + if (date.isNotEmpty()) "  ($date)" else ""
+        return ImportedGame(title, states, moves, sans, state, "Result: $result")
+    }
+
+    private fun sanToMove(state: ChessState, tokenRaw: String): Move? {
+        val legal = ChessEngine.legalMoves(state)
+        fun norm(s: String): String = s.replace("+", "").replace("#", "")
+            .replace("!", "").replace("?", "").replace("=", "")
+            .replace("0-0-0", "O-O-O").replace("0-0", "O-O")
+        val token = norm(tokenRaw.trim())
+        // UCI fallback, e.g. e2e4 or e7e8q
+        legal.firstOrNull { it.uci() == token.lowercase() }?.let { return it }
+        legal.firstOrNull { norm(ChessEngine.san(state, it)) == token }?.let { return it }
+        // Manual SAN fallback for full disambiguation, e.g. Qh4e1, R1a3, exd8Q.
+        val m = Regex("""^([KQRBN])?([a-h]?[1-8]?)(x)?([a-h][1-8])([QRBN])?$""")
+            .matchEntire(token) ?: return null
+        val pieceType = when (m.groupValues[1]) {
+            "K" -> 6; "Q" -> 5; "R" -> 4; "B" -> 3; "N" -> 2; else -> 1
+        }
+        val disambig = m.groupValues[2]
+        val isCapture = m.groupValues[3] == "x"
+        val dest = ChessEngine.parseSquare(m.groupValues[4])
+        val promoType = when (m.groupValues[5]) {
+            "Q" -> 5; "R" -> 4; "B" -> 3; "N" -> 2; else -> 0
+        }
+        val candidates = legal.filter { mv ->
+            kotlin.math.abs(state.board[mv.from]) == pieceType && mv.to == dest &&
+                mv.promo == promoType &&
+                ((state.board[mv.to] != 0 || mv.flags and 2 != 0) == isCapture) &&
+                disambig.all { ch ->
+                    if (ch in 'a'..'h') mv.from % 8 == ch - 'a' else mv.from / 8 == ch - '1'
+                }
+        }
+        return candidates.singleOrNull()
+    }
+
+    private fun isValidFen(fen: String): Boolean {
+        val parts = fen.trim().split(Regex("""\s+"""))
+        if (parts.size < 2) return false
+        val rows = parts[0].split("/")
+        if (rows.size != 8) return false
+        var whiteKings = 0
+        var blackKings = 0
+        for (row in rows) {
+            var count = 0
+            for (ch in row) {
+                when {
+                    ch.isDigit() -> count += ch - '0'
+                    ch in "pnbrqkPNBRQK" -> {
+                        count++
+                        if (ch == 'K') whiteKings++
+                        if (ch == 'k') blackKings++
+                    }
+                    else -> return false
+                }
+            }
+            if (count != 8) return false
+        }
+        if (whiteKings != 1 || blackKings != 1) return false
+        if (parts[1] != "w" && parts[1] != "b") return false
+        val state = ChessEngine.fromFen(fen.trim())
+        // No pawns on first/last rank, kings not adjacent,
+        // and the side not to move must not be in check.
+        for (f in 0..7) {
+            if (kotlin.math.abs(state.board[f]) == 1) return false
+            if (kotlin.math.abs(state.board[56 + f]) == 1) return false
+        }
+        val wk = ChessEngine.kingSquare(state, true)
+        val bk = ChessEngine.kingSquare(state, false)
+        if (kotlin.math.abs(wk % 8 - bk % 8) <= 1 &&
+            kotlin.math.abs(wk / 8 - bk / 8) <= 1) return false
+        if (ChessEngine.inCheck(state, !state.whiteToMove)) return false
+        return true
+    }
+
+    private fun loadImportedGame(game: ImportedGame) {
+        mode = Mode.PLAY
+        historyStates.clear(); historyStates.addAll(game.states.map { it.copy() })
+        historyMoves.clear(); historyMoves.addAll(game.moves)
+        historySans.clear(); historySans.addAll(game.sans)
+        gameState = game.finalState.copy()
+        displayState = gameState
+        lastMove = game.moves.lastOrNull()
+        hintMove = null
+        selectedSquare = -1
+        gameOver = true
+        gameResult = game.title + ". " + game.resultText
+        reviewedHash = 0
+        thinking = false
+        manualOverride = false
+        refresh()
+    }
+
+    private fun importPgnPopup() {
+        val container = LinearLayout(this)
+        container.orientation = LinearLayout.VERTICAL
+        val info = label(
+            "Paste a PGN from Chess.com: open the game, tap Share, then Download PGN or Copy PGN. " +
+                "No Chess.com login or password is needed. Choose your colour and the app reviews every move. " +
+                "Your mistakes are saved and become puzzles.",
+            14f, Color.parseColor("#B9C7E6")
+        )
+        info.setPadding(0, 0, 0, dp(10))
+        container.addView(info)
+        val edit = editBox("Paste PGN here, for example: 1. e4 e5 2. Nf3 Nc6 ...", "", 8)
+        container.addView(edit)
+        val pasteBtn = actionButton("Paste From Clipboard") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+            if (text.isNotEmpty()) edit.setText(text)
+            else setStatus("Clipboard is empty. Copy the PGN first.")
+        }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(10)
+        pasteBtn.layoutParams = lp
+        container.addView(pasteBtn)
+        showCustomPopup(
+            "Import PGN Review", container, "Review As White",
+            { reviewPgnText(edit.text.toString(), analyseWhite = true) },
+            "Review As Black",
+            { reviewPgnText(edit.text.toString(), analyseWhite = false) },
+            contentHeightDp = 430
+        )
+    }
+
+    private fun reviewPgnText(pgn: String, analyseWhite: Boolean) {
+        if (pgn.isBlank()) {
+            setStatus("Paste a PGN first.")
+            showTab(Tab.REVIEW)
+            return
+        }
+        val game = parsePgn(pgn)
+        if (game == null) {
+            showPopup(
+                "PGN Not Understood",
+                "The app could not parse that PGN. Check that you pasted the full game moves, " +
+                    "for example from Chess.com Share, then Download PGN. Headers like [White \"...\"] are fine. " +
+                    "Variants such as Chess960 are not supported.",
+                "OK", { showTab(Tab.REVIEW) }, bodyHeightDp = 220
+            )
+            return
+        }
+        whiteBottom = analyseWhite
+        loadImportedGame(game)
+        showTab(Tab.REVIEW)
+        analyseInternal(
+            game.states, game.moves, game.sans,
+            analyseWhite = analyseWhite, analyseBoth = false,
+            headerPrefix = "Imported game: " + game.title + "\n" + game.resultText +
+                "\nReviewing your moves as " + (if (analyseWhite) "White" else "Black") + ".\n",
+            dedupeKey = "pgn:" + pgn.hashCode() + ":" + analyseWhite
+        )
+    }
+
+    private fun importFenPopup() {
+        val container = LinearLayout(this)
+        container.orientation = LinearLayout.VERTICAL
+        val info = label(
+            "Paste a FEN position. The app loads it on the board and analyses the best move, " +
+                "evaluation and top candidate moves. After loading, tap pieces to explore moves for both sides, " +
+                "and use Hint for the best move.",
+            14f, Color.parseColor("#B9C7E6")
+        )
+        info.setPadding(0, 0, 0, dp(10))
+        container.addView(info)
+        val edit = editBox(
+            "Paste FEN here",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3
+        )
+        container.addView(edit)
+        val pasteBtn = actionButton("Paste From Clipboard") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+            if (text.isNotEmpty()) edit.setText(text.trim())
+            else setStatus("Clipboard is empty. Copy the FEN first.")
+        }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(10)
+        pasteBtn.layoutParams = lp
+        container.addView(pasteBtn)
+        showCustomPopup(
+            "Import FEN Position", container, "Load And Analyse",
+            { loadFen(edit.text.toString()) },
+            "Cancel", { },
+            contentHeightDp = 360
+        )
+    }
+
+    private fun loadFen(fenRaw: String) {
+        val fen = fenRaw.trim()
+        if (!isValidFen(fen)) {
+            showPopup(
+                "Invalid FEN",
+                "That FEN is not valid. It needs 8 ranks separated by /, one white king, one black king, " +
+                    "and the side to move (w or b). Example:\n\n" +
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "OK", { }, bodyHeightDp = 240
+            )
+            return
+        }
+        clearReviewReplay()
+        mode = Mode.ANALYSIS
+        displayState = ChessEngine.fromFen(fen)
+        analysisHistory.clear()
+        whiteBottom = displayState.whiteToMove
+        lastMove = null
+        hintMove = null
+        selectedSquare = -1
+        showTab(Tab.PLAY)
+        refresh()
+        scrollToTop()
+        analyseFenPosition(displayState.copy(), fen)
+    }
+
+    private fun analyseFenPosition(state: ChessState, fen: String) {
+        if (thinking) return
+        thinking = true
+        refresh()
+        setStatus("Analysing position with deep engine search...")
+        executor.execute {
+            val ranked = ChessEngine.rankedMoves(state, 2000L, 32, contempt = 10)
+            val hint = ChessEngine.hint(state, 1500L)
+            val sb = StringBuilder()
+            sb.append("Side to move: ").append(if (state.whiteToMove) "White" else "Black").append("\n")
+            sb.append("Evaluation: ").append(formatEval(ChessEngine.evaluate(state)))
+                .append(" (positive is better for White)\n\n")
+            if (ranked.isEmpty()) {
+                sb.append(
+                    if (ChessEngine.inCheck(state, state.whiteToMove)) "Checkmate. No legal moves."
+                    else "Stalemate. No legal moves."
+                )
+            } else {
+                sb.append("Top candidate moves:\n")
+                ranked.take(3).forEachIndexed { i, (move, score) ->
+                    sb.append(i + 1).append(". ").append(ChessEngine.san(state, move))
+                        .append("   eval ").append(formatEval(score))
+                    ChessEngine.detectTactic(state, move)?.let { sb.append("   ").append(it).append("!") }
+                    sb.append("\n")
+                }
+                val best = ranked[0].first
+                sb.append("\nBest move: ").append(ChessEngine.san(state, best))
+                    .append(" - ").append(explainHint(state, best))
+                if (hint.tactic != null) sb.append("\nTactic: ").append(hint.tactic).append(".")
+                sb.append("\n\nTap pieces on the board to explore. Hint gives the best move again. New Game exits analysis.")
+            }
+            sb.append("\n\nFEN:\n").append(fen)
+            handler.post {
+                thinking = false
+                if (ranked.isNotEmpty()) hintMove = ranked[0].first
+                refresh()
+                setStatus("Position loaded. Best move arrow is shown.")
+                showPopup("Position Analysis", sb.toString(), "Explore On Board",
+                    { scrollToTop() }, "Play Vs AI From Here",
+                    { playFromAnalysis(state) }, bodyHeightDp = 430)
+            }
+        }
+    }
+
+    private fun playFromAnalysis(state: ChessState) {
+        mode = Mode.PLAY
+        gameState = state.copy()
+        displayState = gameState
+        historyStates.clear()
+        historyMoves.clear()
+        historySans.clear()
+        lastMove = null
+        hintMove = null
+        selectedSquare = -1
+        gameOver = false
+        gameResult = ""
+        reviewedHash = 0
+        manualOverride = false
+        userWhite = state.whiteToMove
+        whiteBottom = userWhite
+        prefs.edit().putBoolean("user_white", userWhite).apply()
+        updateSettingButtons()
+        showTab(Tab.PLAY)
+        refresh()
+        scrollToTop()
+        setStatus("Playing from imported position. You are " +
+            (if (userWhite) "White" else "Black") + ". " + turnText())
+    }
+
+    private fun chessComPopup() {
+        val container = LinearLayout(this)
+        container.orientation = LinearLayout.VERTICAL
+        val info = label(
+            "Enter your Chess.com username only. Password is NEVER needed and never asked: " +
+                "Chess.com public API gives your finished games without login. " +
+                "The app fetches your latest games, you tap one, and it reviews the full game. " +
+                "Your mistakes are saved and become puzzles. Internet is required for this fetch.",
+            14f, Color.parseColor("#B9C7E6")
+        )
+        info.setPadding(0, 0, 0, dp(10))
+        container.addView(info)
+        val edit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
+        container.addView(edit)
+        showCustomPopup(
+            "My Chess.com Games", container, "Fetch My Games",
+            { fetchChessComGames(edit.text.toString().trim()) },
+            "Cancel", { },
+            contentHeightDp = 300
+        )
+    }
+
+    private fun httpGet(url: String): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 20000
+        conn.setRequestProperty("User-Agent", "ZenChess/3.0 (Android; contact: app user)")
+        conn.setRequestProperty("Accept", "application/json")
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.readText() ?: ""
+            if (code == 404) throw IllegalStateException("NOT_FOUND")
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchChessComGames(usernameRaw: String) {
+        val username = usernameRaw.trim().lowercase()
+        if (username.isEmpty() || username.any { it.isWhitespace() }) {
+            showPopup("Username Needed",
+                "Type your Chess.com username exactly, without spaces. Password is never needed.",
+                "OK", { chessComPopup() }, bodyHeightDp = 180)
+            return
+        }
+        prefs.edit().putString("chesscom_username", username).apply()
+        if (thinking) return
+        thinking = true
+        showTab(Tab.REVIEW)
+        reviewView.text = "Fetching latest games for $username from Chess.com public API..."
+        refresh()
+        executor.execute {
+            try {
+                val encoded = URLEncoder.encode(username, "UTF-8")
+                val archivesJson = JSONObject(
+                    httpGet("https://api.chess.com/pub/player/$encoded/games/archives")
+                )
+                val archives = archivesJson.optJSONArray("archives")
+                if (archives == null || archives.length() == 0) {
+                    throw IllegalStateException("NO_GAMES")
+                }
+                val games = mutableListOf<ChessComGame>()
+                // Latest two months, newest first.
+                val months = (0 until archives.length()).map { archives.getString(it) }
+                    .takeLast(2).reversed()
+                for (monthUrl in months) {
+                    val monthJson = JSONObject(httpGet(monthUrl))
+                    val arr = monthJson.optJSONArray("games") ?: continue
+                    for (i in 0 until arr.length()) {
+                        val g = arr.getJSONObject(i)
+                        val pgn = g.optString("pgn", "")
+                        if (pgn.isBlank()) continue
+                        val white = g.optJSONObject("white")
+                        val black = g.optJSONObject("black")
+                        games.add(
+                            ChessComGame(
+                                pgn = pgn,
+                                whiteName = white?.optString("username", "White") ?: "White",
+                                blackName = black?.optString("username", "Black") ?: "Black",
+                                whiteResult = white?.optString("result", "") ?: "",
+                                blackResult = black?.optString("result", "") ?: "",
+                                endTimeSec = g.optLong("end_time", 0L),
+                                timeClass = g.optString("time_class", ""),
+                                url = g.optString("url", "")
+                            )
+                        )
+                    }
+                    if (games.size >= 50) break
+                }
+                games.sortByDescending { it.endTimeSec }
+                val top = games.take(50)
+                handler.post {
+                    thinking = false
+                    refresh()
+                    if (top.isEmpty()) {
+                        reviewView.text = "No finished games found for $username in the latest months."
+                    } else {
+                        reviewView.text = "Fetched ${top.size} games for $username. Tap a game to review it."
+                        showChessComGameList(username, top)
+                    }
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    thinking = false
+                    refresh()
+                    val msg = when (e.message) {
+                        "NOT_FOUND" -> "Chess.com username \"$username\" was not found. Check the spelling. Password is never needed."
+                        "NO_GAMES" -> "No game archives found for \"$username\". Play a finished game on Chess.com first, or use Import PGN."
+                        else -> "Could not fetch games. Check internet and try again, or use Import PGN paste. (${e.message ?: "network error"})"
+                    }
+                    reviewView.text = msg
+                    showPopup("Chess.com Fetch Failed", msg, "Try Again",
+                        { chessComPopup() }, "Import PGN Instead",
+                        { importPgnPopup() }, bodyHeightDp = 240)
+                }
+            }
+        }
+    }
+
+    private fun showChessComGameList(username: String, games: List<ChessComGame>) {
+        val container = LinearLayout(this)
+        container.orientation = LinearLayout.VERTICAL
+        val info = label(
+            "Tap a game for full AI review. Username only was used, no password.",
+            13f, Color.parseColor("#B9C7E6")
+        )
+        info.setPadding(0, 0, 0, dp(10))
+        container.addView(info)
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        // Dialog reference is captured after creation via a holder so buttons can dismiss it.
+        var dialogRef: AlertDialog? = null
+        games.forEach { g ->
+            val userIsWhite = g.whiteName.equals(username, ignoreCase = true)
+            val opponent = if (userIsWhite) g.blackName else g.whiteName
+            val outcome = when {
+                userIsWhite && g.whiteResult == "win" -> "Won"
+                !userIsWhite && g.blackResult == "win" -> "Won"
+                g.whiteResult == "win" || g.blackResult == "win" -> "Lost"
+                else -> "Draw"
+            }
+            val date = if (g.endTimeSec > 0) dateFmt.format(Date(g.endTimeSec * 1000)) else ""
+            val text = "$date  vs $opponent  •  $outcome  •  ${g.timeClass}  •  " +
+                (if (userIsWhite) "White" else "Black")
+            val b = actionButton(text) {
+                dialogRef?.dismiss()
+                reviewChessComGame(username, g)
+            }
+            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.bottomMargin = dp(6)
+            b.layoutParams = lp
+            container.addView(b)
+        }
+        // Reuse custom popup but keep a dismiss handle through the Close button.
+        val outer = LinearLayout(this)
+        outer.orientation = LinearLayout.VERTICAL
+        outer.background = glass(Color.parseColor("#0D1322"), Color.parseColor("#00E5FF"), 20f)
+        outer.setPadding(dp(18), dp(16), dp(18), dp(14))
+        outer.addView(label("My Chess.com Games", 20f, Color.parseColor("#C6FF00"), true))
+        val scroll = ScrollView(this)
+        scroll.addView(container)
+        outer.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(460)))
+        val dialog = AlertDialog.Builder(this).setView(outer).create()
+        dialogRef = dialog
+        val close = actionButton("Close", true) { dialog.dismiss() }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(12)
+        close.layoutParams = lp
+        outer.addView(close)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        if (!isFinishing) dialog.show()
+    }
+
+    private fun reviewChessComGame(username: String, g: ChessComGame) {
+        val game = parsePgn(g.pgn)
+        if (game == null) {
+            showPopup("Game Not Understood",
+                "This game could not be parsed. It may be a variant such as Chess960. " +
+                    "Try another game, or paste its PGN with Import PGN.",
+                "OK", { }, bodyHeightDp = 200)
+            return
+        }
+        val userIsWhite = g.whiteName.equals(username, ignoreCase = true)
+        whiteBottom = userIsWhite
+        loadImportedGame(game)
+        showTab(Tab.REVIEW)
+        analyseInternal(
+            game.states, game.moves, game.sans,
+            analyseWhite = userIsWhite, analyseBoth = false,
+            headerPrefix = "Chess.com game: " + game.title + "\n" + game.resultText +
+                "\nReviewing your moves as " + (if (userIsWhite) "White" else "Black") +
+                " (" + username + ").\n",
+            dedupeKey = "chesscom:" + (if (g.url.isNotEmpty()) g.url else g.pgn.hashCode().toString())
+        )
+    }
+
+
     // ---------- Courses ----------
 
     private fun buildCourses() {
         coursesLayout.removeAllViews()
         val done = prefs.getStringSet("lessons_done", emptySet()) ?: emptySet()
         var total = 0
-        var completed = 0
         Content.courses.forEach { total += it.lessons.size }
-        completed = done.size
+        val completed = done.size
         val intro = label(
-            "Free grandmaster courses. Progress: $completed / $total lessons.\nTap a lesson, read it, then play the move on the board.",
+            "Free grandmaster courses. Progress: $completed / $total lessons.\n" +
+                "Tap a course title for its overview. Tap a lesson to read the full explanation, then play the move on the board.",
             14f, Color.parseColor("#E8F0FF")
         )
         intro.setPadding(0, 0, 0, dp(10))
         coursesLayout.addView(intro)
+        val current = currentLesson
+        if (current != null) {
+            val readBtn = actionButton("Read Current Lesson Explanation", true) {
+                showLessonPopup(currentCourseIndex, currentLessonIndex, current)
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.bottomMargin = dp(10)
+            readBtn.layoutParams = lp
+            coursesLayout.addView(readBtn)
+        }
         Content.courses.forEachIndexed { ci, course ->
-            val title = label(course.title, 17f, Color.parseColor("#C6FF00"), true)
-            title.setPadding(0, dp(10), 0, dp(2))
-            coursesLayout.addView(title)
-            val sub = label(course.subtitle, 12f, Color.parseColor("#8FE388"))
-            sub.setPadding(0, 0, 0, dp(6))
-            coursesLayout.addView(sub)
+            val headerBox = LinearLayout(this)
+            headerBox.orientation = LinearLayout.VERTICAL
+            headerBox.background = glass(Color.parseColor("#101A30"), Color.parseColor("#2E4A6B"), 14f)
+            headerBox.setPadding(dp(12), dp(10), dp(12), dp(10))
+            val headerLp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            headerLp.topMargin = dp(12)
+            headerLp.bottomMargin = dp(8)
+            headerBox.layoutParams = headerLp
+            val doneInCourse = course.lessons.indices.count { "$ci-$it" in done }
+            val title = label(
+                course.title + "   ($doneInCourse/${course.lessons.size})",
+                17f, Color.parseColor("#C6FF00"), true
+            )
+            headerBox.addView(title)
+            val sub = label(course.subtitle + "\nTap for course overview", 12f, Color.parseColor("#8FE388"))
+            sub.setPadding(0, dp(3), 0, 0)
+            headerBox.addView(sub)
+            headerBox.setOnClickListener { showCoursePopup(ci, course) }
+            coursesLayout.addView(headerBox)
             course.lessons.forEachIndexed { li, lesson ->
                 val key = "$ci-$li"
                 val mark = if (key in done) "DONE  " else ""
@@ -957,21 +1998,79 @@ class MainActivity : Activity() {
         coursesLayout.addView(back)
     }
 
+    private fun showCoursePopup(courseIndex: Int, course: Course) {
+        val done = prefs.getStringSet("lessons_done", emptySet()) ?: emptySet()
+        val sb = StringBuilder()
+        sb.append(course.subtitle).append("\n\n")
+        sb.append(course.overview).append("\n\n")
+        sb.append("LESSONS IN THIS COURSE\n")
+        course.lessons.forEachIndexed { li, lesson ->
+            val mark = if ("$courseIndex-$li" in done) "DONE - " else ""
+            sb.append(li + 1).append(". ").append(mark).append(lesson.title).append("\n")
+        }
+        sb.append("\nTap a lesson to read its full explanation, then play the move on the board.")
+        val firstUnfinished = course.lessons.indices
+            .firstOrNull { "$courseIndex-$it" !in done } ?: 0
+        showPopup(
+            course.title, sb.toString(), "Start Lesson",
+            { openLesson(courseIndex, firstUnfinished, course.lessons[firstUnfinished]) },
+            "Close", { }, bodyHeightDp = 430
+        )
+    }
+
+    private fun lessonBody(course: Course, lesson: Lesson): String {
+        val sb = StringBuilder()
+        sb.append(course.title).append("\n\n")
+        sb.append("WHAT AND WHY\n").append(lesson.overview).append("\n\n")
+        sb.append("KEY IDEAS\n").append(lesson.keyIdeas).append("\n\n")
+        sb.append("PLAN STEPS\n").append(lesson.plan).append("\n\n")
+        sb.append("COMMON MISTAKES\n").append(lesson.mistakes).append("\n\n")
+        sb.append("EXAMPLE MOVES\n").append(lesson.example).append("\n\n")
+        sb.append("YOUR TASK\n").append(lesson.text)
+            .append("\n\nClose this popup and play the move on the board.")
+        return sb.toString()
+    }
+
+    private fun showLessonPopup(courseIndex: Int, lessonIndex: Int, lesson: Lesson) {
+        val course = Content.courses[courseIndex]
+        showPopup(
+            lesson.title, lessonBody(course, lesson), "Play The Move",
+            { scrollToTop() },
+            "Back To Courses", { showTab(Tab.COURSES) },
+            bodyHeightDp = 460
+        )
+    }
+
     private fun openLesson(courseIndex: Int, lessonIndex: Int, lesson: Lesson) {
+        clearReviewReplay()
         mode = Mode.LESSON
         currentLesson = lesson
+        currentCourseIndex = courseIndex
+        currentLessonIndex = lessonIndex
         currentLessonKey = "$courseIndex-$lessonIndex"
         displayState = ChessEngine.fromFen(lesson.fen)
         whiteBottom = displayState.whiteToMove
         lastMove = null
         hintMove = null
         selectedSquare = -1
-        setStatus(lesson.title + ": " + lesson.text)
+        setStatus(lesson.title + ": read the explanation, then play the move.")
         refresh()
+        showLessonPopup(courseIndex, lessonIndex, lesson)
+    }
+
+    private fun nextLessonAfter(courseIndex: Int, lessonIndex: Int): Triple<Int, Int, Lesson>? {
+        val flat = mutableListOf<Triple<Int, Int, Lesson>>()
+        Content.courses.forEachIndexed { ci, course ->
+            course.lessons.forEachIndexed { li, lesson -> flat.add(Triple(ci, li, lesson)) }
+        }
+        val idx = flat.indexOfFirst { it.first == courseIndex && it.second == lessonIndex }
+        return if (idx >= 0 && idx + 1 < flat.size) flat[idx + 1] else null
     }
 
     private fun checkLessonMove(move: Move) {
         val lesson = currentLesson ?: return
+        val ci = currentCourseIndex
+        val li = currentLessonIndex
         val state = displayState
         thinking = true
         refresh()
@@ -982,6 +2081,7 @@ class MainActivity : Activity() {
             val correct = move.uci() == lesson.expectedUci || loss <= 60
             handler.post {
                 thinking = false
+                selectedSquare = -1
                 if (correct) {
                     displayState = ChessEngine.makeMove(state, move)
                     lastMove = move
@@ -989,15 +2089,48 @@ class MainActivity : Activity() {
                     done.add(currentLessonKey)
                     prefs.edit().putStringSet("lessons_done", done).apply()
                     buildCourses()
-                    setStatus("Correct. Lesson complete: " + lesson.title + ". Pick the next lesson below.")
+                    setStatus("Correct. Lesson complete: " + lesson.title + ".")
+                    refresh()
+                    val course = Content.courses[ci]
+                    val recap = "You played " + ChessEngine.san(state, move) + ". Correct.\n\n" +
+                        "RECAP\n" + lesson.overview + "\n\n" +
+                        "KEY IDEAS\n" + lesson.keyIdeas + "\n\n" +
+                        "EXAMPLE MOVES\n" + lesson.example
+                    val next = nextLessonAfter(ci, li)
+                    if (next != null) {
+                        showPopup(
+                            "Correct - " + lesson.title, recap, "Next Lesson",
+                            { openLesson(next.first, next.second, next.third) },
+                            "Back To Courses", { showTab(Tab.COURSES) },
+                            bodyHeightDp = 430
+                        )
+                    } else {
+                        showPopup(
+                            "Correct - Course Complete", recap +
+                                "\n\nThat was the final lesson. Play a game vs AI and use what you learned.",
+                            "Play Vs AI", { backToGame() },
+                            "Back To Courses", { showTab(Tab.COURSES) },
+                            bodyHeightDp = 430
+                        )
+                    }
                 } else {
-                    setStatus("Not the lesson move. " + lesson.text)
+                    setStatus("Not the lesson move. Read the explanation and try again.")
+                    refresh()
+                    showPopup(
+                        "Not Yet - " + lesson.title,
+                        "That move does not match the lesson idea.\n\n" +
+                            "KEY IDEAS\n" + lesson.keyIdeas + "\n\n" +
+                            "PLAN STEPS\n" + lesson.plan + "\n\n" +
+                            "YOUR TASK\n" + lesson.text,
+                        "Try Again", { scrollToTop() },
+                        "Read Full Explanation", { showLessonPopup(ci, li, lesson) },
+                        bodyHeightDp = 430
+                    )
                 }
-                selectedSquare = -1
-                refresh()
             }
         }
     }
+
 
     // ---------- Custom views ----------
 
@@ -1136,6 +2269,36 @@ class MainActivity : Activity() {
                 paint.style = Paint.Style.FILL
                 canvas.drawCircle(x2, y2, cell * 0.17f, paint)
                 canvas.drawCircle(x1, y1, cell * 0.11f, paint)
+            }
+
+            // Review symbol badge on the played piece
+            if (reviewReplayActive && reviewIndex in reviewEntries.indices) {
+                val entry = reviewEntries[reviewIndex]
+                val (bx, by) = centerOf(entry.played.to, cell)
+                val badgeX = bx + cell * 0.34f
+                val badgeY = by - cell * 0.34f
+                paint.style = Paint.Style.FILL
+                paint.color = when (entry.symbol) {
+                    "!!" -> Color.parseColor("#00E5FF")
+                    "!" -> Color.parseColor("#00C853")
+                    "★" -> Color.parseColor("#C6FF00")
+                    "✓" -> Color.parseColor("#8FE388")
+                    "?!" -> Color.parseColor("#FFD600")
+                    "?" -> Color.parseColor("#FF9100")
+                    else -> Color.parseColor("#E53935")
+                }
+                canvas.drawCircle(badgeX, badgeY, cell * 0.21f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = cell * 0.035f
+                paint.color = Color.WHITE
+                canvas.drawCircle(badgeX, badgeY, cell * 0.21f, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.parseColor("#0A0F1A")
+                paint.textAlign = Paint.Align.CENTER
+                paint.typeface = Typeface.DEFAULT_BOLD
+                paint.textSize = cell * (if (entry.symbol.length > 1) 0.20f else 0.26f)
+                canvas.drawText(entry.symbol, badgeX, badgeY + cell * 0.09f, paint)
+                paint.textAlign = Paint.Align.LEFT
             }
 
             // Border
