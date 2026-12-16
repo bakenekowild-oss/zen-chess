@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.ZenChess" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#05070D</item>
-        <item name="android:statusBarColor">#05070D</item>
-        <item name="android:navigationBarColor">#05070D</item>
+        <item name="android:windowBackground">#07111F</item>
+        <item name="android:statusBarColor">#07111F</item>
+        <item name="android:navigationBarColor">#07111F</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:colorAccent">#C6FF00</item>
+        <item name="android:colorAccent">#E3B341</item>
     </style>
 </resources>

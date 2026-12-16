@@ -219,32 +219,41 @@ class MainActivity : Activity() {
         t.textSize = size
         t.setTextColor(color)
         if (bold) t.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        t.setLineSpacing(0f, 1.18f)
+        t.includeFontPadding = false
         return t
     }
 
     private fun actionButton(text: String, accent: Boolean = false, onClick: () -> Unit): Button {
         val b = Button(this)
         b.text = text
-        b.textSize = 13f
+        b.textSize = 13.5f
         b.isAllCaps = false
-        b.setTextColor(if (accent) Color.parseColor("#0A0F1A") else Color.parseColor("#E8F0FF"))
+        b.letterSpacing = 0.02f
+        b.elevation = dp(3).toFloat()
+        b.setTextColor(if (accent) Color.parseColor("#07111F") else Color.parseColor("#F3F6FB"))
         b.background = if (accent) {
             val d = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#C6FF00"), Color.parseColor("#00E5FF"))
+                intArrayOf(Color.parseColor("#10B981"), Color.parseColor("#E3B341"))
             )
-            d.cornerRadius = dp(14).toFloat()
+            d.cornerRadius = dp(16).toFloat()
             d
-        } else glass(Color.parseColor("#141B2E"), Color.parseColor("#2E4A6B"), 14f)
-        b.setPadding(dp(10), dp(8), dp(10), dp(8))
-        b.setOnClickListener { onClick() }
+        } else glass(Color.parseColor("#132A45"), Color.parseColor("#2A4E73"), 14f)
+        b.setPadding(dp(12), dp(10), dp(12), dp(10))
+        b.setOnClickListener {
+            b.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70).withEndAction {
+                b.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+            }.start()
+            onClick()
+        }
         return b
     }
 
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.parseColor("#05070D"))
+        root.setBackgroundColor(Color.parseColor("#07111F"))
         root.setPadding(dp(12), dp(10), dp(12), dp(12))
 
         val header = LinearLayout(this)
@@ -253,9 +262,15 @@ class MainActivity : Activity() {
         val title = label("ZEN CHESS", 26f, Color.WHITE, true)
         title.letterSpacing = 0.12f
         header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sub = label("♞ Learn • Play • Improve", 11f, Color.parseColor("#8FE388"))
+        val sub = label("♞ Learn • Play • Improve", 11f, Color.parseColor("#6EE7B7"))
         header.addView(sub)
         root.addView(header)
+        val headerLine = View(this)
+        headerLine.setBackgroundColor(Color.parseColor("#E3B341"))
+        val hlLp = LinearLayout.LayoutParams(dp(56), dp(3))
+        hlLp.topMargin = dp(6); hlLp.bottomMargin = dp(4)
+        headerLine.layoutParams = hlLp
+        root.addView(headerLine)
 
         // v6: modern coach layout. Bottom navigation is added after the scroll area below.
         val navItems = listOf(
@@ -264,7 +279,7 @@ class MainActivity : Activity() {
         )
         val bottomNav = LinearLayout(this)
         bottomNav.orientation = LinearLayout.HORIZONTAL
-        bottomNav.setBackgroundColor(Color.parseColor("#0D1322"))
+        bottomNav.background = glass(Color.parseColor("#0B1A2C"), Color.parseColor("#23405F"), 0f)
         bottomNav.setPadding(dp(6), dp(6), dp(6), dp(8))
         for ((pg, text) in navItems) {
             val b = actionButton(text) { showPage(pg) }
@@ -276,20 +291,20 @@ class MainActivity : Activity() {
         // Stash for assembly at the end of buildUi (root is inside a ScrollView).
         pendingBottomNav = bottomNav
 
-        pageTitleView = label("", 21f, Color.parseColor("#C6FF00"), true)
+        pageTitleView = label("", 21f, Color.parseColor("#E3B341"), true)
         pageTitleView.setPadding(0, dp(6), 0, 0)
         root.addView(pageTitleView)
-        pageHelpView = label("", 13f, Color.parseColor("#8FE388"))
+        pageHelpView = label("", 13f, Color.parseColor("#6EE7B7"))
         pageHelpView.setPadding(0, dp(2), 0, dp(8))
         root.addView(pageHelpView)
 
         boardSection = LinearLayout(this)
         boardSection.orientation = LinearLayout.VERTICAL
-        turnView = label("", 15f, Color.parseColor("#C6FF00"), true)
+        turnView = label("", 15f, Color.parseColor("#E3B341"), true)
         turnView.setPadding(0, dp(6), 0, dp(2))
         boardSection.addView(turnView)
 
-        statusView = label("", 13f, Color.parseColor("#B9C7E6"))
+        statusView = label("", 13f, Color.parseColor("#A8B8CC"))
         boardSection.addView(statusView)
 
         evalBar = EvalBarView(this)
@@ -357,7 +372,7 @@ class MainActivity : Activity() {
 
         // Panels
         playPanel = panel()
-        moveListView = label("No moves yet.", 14f, Color.parseColor("#E8F0FF"))
+        moveListView = label("No moves yet.", 14f, Color.parseColor("#F3F6FB"))
         moveListView.typeface = Typeface.MONOSPACE
         playPanel.addView(moveListView)
         root.addView(playPanel)
@@ -367,10 +382,6 @@ class MainActivity : Activity() {
         reviewButtons.orientation = LinearLayout.HORIZONTAL
         reviewButtons.addView(actionButton("Analyse Game", true) { analyseGame() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        reviewButtons.addView(actionButton("Take Back AI Move") {
-            showTab(Tab.PLAY)
-            undo()
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         reviewPanel.addView(reviewButtons)
         val importButtons = LinearLayout(this)
         importButtons.orientation = LinearLayout.HORIZONTAL
@@ -379,29 +390,17 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         importButtons.addView(actionButton("Import FEN") { importFenPopup() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        importButtons.addView(actionButton("Chess.com Games") { chessComPopup() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         reviewPanel.addView(importButtons)
-        val replayButtons = LinearLayout(this)
-        replayButtons.orientation = LinearLayout.HORIZONTAL
-        replayButtons.setPadding(0, dp(8), 0, 0)
-        replayButtons.addView(actionButton("◀ Prev Move") { showReviewReplay(reviewIndex - 1); scrollToTop() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        replayButtons.addView(actionButton("Next Move ▶") { showReviewReplay(reviewIndex + 1); scrollToTop() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        replayButtons.addView(actionButton("10-Step Plan") { showReviewPlan() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
-        reviewPanel.addView(replayButtons)
         reviewDetailView = label(
             "After analysis, replay the game move by move: Prev / Next under the board, " +
                 "symbol on the played piece (Brilliant !!, Excellent !, Best ★, Good ✓, " +
-                "Inaccuracy ?!, Mistake ?, Blunder ??), cyan arrow shows the best move, " +
+                "Inaccuracy ?!, Mistake ?, Blunder ??), teal arrow shows the best move, " +
                 "and 10-Step Plan shows the engine line up to 10 moves ahead.",
-            14f, Color.parseColor("#C6FF00")
+            14f, Color.parseColor("#E3B341")
         )
         reviewDetailView.setPadding(0, dp(10), 0, 0)
         reviewPanel.addView(reviewDetailView)
-        reviewView = label("Finish or resign a game, then analyse. Or import a game: paste PGN, load a FEN position, or fetch your Chess.com games with username only (password never needed). Every move is classified Best, Mistake or Blunder with the engine best move. Mistakes are saved and become your puzzles.", 14f, Color.parseColor("#E8F0FF"))
+        reviewView = label("Finish or resign a game, then analyse. Or import a game: paste PGN, load a FEN position, or fetch your Chess.com games with username only (password never needed). Every move is classified Best, Mistake or Blunder with the engine best move. Mistakes are saved and become your puzzles.", 14f, Color.parseColor("#F3F6FB"))
         reviewView.setPadding(0, dp(8), 0, 0)
         reviewPanel.addView(reviewView)
         root.addView(reviewPanel)
@@ -413,8 +412,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         puzzleButtons.addView(actionButton("Puzzle Hint") { puzzleHint() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        puzzleButtons.addView(actionButton("Back To Game") { backToGame() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         puzzlePanel.addView(puzzleButtons)
         val puzzleButtons2 = LinearLayout(this)
         puzzleButtons2.orientation = LinearLayout.HORIZONTAL
@@ -423,10 +420,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         puzzleButtons2.addView(actionButton("Retry Puzzle") { retryPuzzle() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        puzzleButtons2.addView(actionButton("Train Hub") { showPage(Page.TRAIN) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         puzzlePanel.addView(puzzleButtons2)
-        puzzleView = label("Puzzles come first from your own recorded mistakes, then from your weakest type.", 14f, Color.parseColor("#E8F0FF"))
+        puzzleView = label("Puzzles come first from your own recorded mistakes, then from your weakest type.", 14f, Color.parseColor("#F3F6FB"))
         puzzleView.setPadding(0, dp(8), 0, 0)
         puzzlePanel.addView(puzzleView)
         root.addView(puzzlePanel)
@@ -455,7 +450,7 @@ class MainActivity : Activity() {
                 "Tap Analyse All Games: the app fetches your latest 100 games and analyses EVERY game automatically (about 10-15 minutes, keep phone charging; Cancel gives a partial report). " +
                 "Each game's report appears below as soon as that game finishes - game 1, then 2, then 3 - with a live running summary. " +
                 "Tap any finished game to review it while the rest keep analysing in the background.",
-            14f, Color.parseColor("#E8F0FF"))
+            14f, Color.parseColor("#F3F6FB"))
         ccInfo.setPadding(0, 0, 0, dp(10)); chessComPanel.addView(ccInfo)
         chessComUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
         chessComPanel.addView(chessComUserEdit)
@@ -474,7 +469,7 @@ class MainActivity : Activity() {
         val bpLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16))
         bpLp.topMargin = dp(12); batchProgress.layoutParams = bpLp
         chessComPanel.addView(batchProgress)
-        batchStatusView = label("No batch analysis yet. Your report will appear here.", 14f, Color.parseColor("#C6FF00"))
+        batchStatusView = label("No batch analysis yet. Your report will appear here.", 14f, Color.parseColor("#E3B341"))
         batchStatusView.setPadding(0, dp(8), 0, dp(4)); chessComPanel.addView(batchStatusView)
         val pdfBtn = actionButton("Generate My Improvement PDF", true) { generatePersonalPdf() }
         val pdfLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -492,7 +487,7 @@ class MainActivity : Activity() {
             "All-time stats from your FIRST Chess.com game to today. Username only, password is NEVER needed.\n" +
                 "Refresh fetches every archive month (metadata only, fast) plus your ratings. " +
                 "Accuracy, blunders and phase weakness come from the latest-100 engine batch analysis.",
-            14f, Color.parseColor("#E8F0FF"))
+            14f, Color.parseColor("#F3F6FB"))
         statsInfo.setPadding(0, 0, 0, dp(10)); statsPanel.addView(statsInfo)
         statsUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
         statsPanel.addView(statsUserEdit)
@@ -511,7 +506,7 @@ class MainActivity : Activity() {
         val spLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(16))
         spLp.topMargin = dp(12); statsProgress.layoutParams = spLp
         statsPanel.addView(statsProgress)
-        statsStatusView = label("", 14f, Color.parseColor("#C6FF00"))
+        statsStatusView = label("", 14f, Color.parseColor("#E3B341"))
         statsStatusView.setPadding(0, dp(8), 0, dp(4)); statsPanel.addView(statsStatusView)
         statsLayout = LinearLayout(this); statsLayout.orientation = LinearLayout.VERTICAL
         statsPanel.addView(statsLayout); root.addView(statsPanel)
@@ -528,7 +523,7 @@ class MainActivity : Activity() {
         scrollView.addView(root)
         val outer = LinearLayout(this)
         outer.orientation = LinearLayout.VERTICAL
-        outer.setBackgroundColor(Color.parseColor("#05070D"))
+        outer.setBackgroundColor(Color.parseColor("#07111F"))
         outer.addView(scrollView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         pendingBottomNav?.let { outer.addView(it) }
@@ -545,8 +540,8 @@ class MainActivity : Activity() {
     private fun panel(): LinearLayout {
         val p = LinearLayout(this)
         p.orientation = LinearLayout.VERTICAL
-        p.background = glass(Color.parseColor("#0D1322"), Color.parseColor("#22365A"))
-        p.setPadding(dp(12), dp(12), dp(12), dp(12))
+        p.background = glass(Color.parseColor("#0B1A2C"), Color.parseColor("#23405F"))
+        p.setPadding(dp(16), dp(16), dp(16), dp(16))
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
@@ -605,29 +600,38 @@ class MainActivity : Activity() {
                 (navPage == Page.ANALYSE && pg in setOf(Page.REVIEW, Page.CHESSCOM, Page.STATS))
             btn.background = if (active) {
                 val d = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                    intArrayOf(Color.parseColor("#C6FF00"), Color.parseColor("#00E5FF")))
-                d.cornerRadius = dp(14).toFloat(); d
-            } else glass(Color.parseColor("#141B2E"), Color.parseColor("#2E4A6B"), 14f)
-            btn.setTextColor(if (active) Color.parseColor("#0A0F1A") else Color.parseColor("#E8F0FF"))
+                    intArrayOf(Color.parseColor("#10B981"), Color.parseColor("#E3B341")))
+                d.cornerRadius = dp(16).toFloat(); d
+            } else glass(Color.parseColor("#132A45"), Color.parseColor("#2A4E73"), 14f)
+            btn.setTextColor(if (active) Color.parseColor("#07111F") else Color.parseColor("#F3F6FB"))
         }
         when (pg) {
             Page.HOME -> buildHome()
             Page.PROFILE -> buildProfile()
             Page.LEARN -> buildCourses()
             Page.STATS -> buildStats()
-            Page.PUZZLES -> if (mode != Mode.PUZZLE) nextPuzzle()
+            Page.PUZZLES -> if (!puzzlesUnlocked()) {
+                puzzleView.text = "🔒 Analyse a game first.\n\n" +
+                    "Puzzles unlock after your first analysed game and are built from your own mistakes and missed tactics."
+                setStatus("🔒 Puzzles locked. Analyse a game first.")
+            } else if (mode != Mode.PUZZLE) nextPuzzle()
             Page.TRAIN -> buildTrain()
             Page.ANALYSE -> buildAnalyse()
             else -> {}
         }
         scrollToTop()
+        if (::scrollView.isInitialized) {
+            scrollView.alpha = 0.35f; scrollView.translationY = dp(8).toFloat()
+            scrollView.animate().alpha(1f).translationY(0f).setDuration(200).start()
+        }
     }
 
     private fun cardBox(): LinearLayout {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
-        c.background = glass(Color.parseColor("#101A30"), Color.parseColor("#2E4A6B"), 16f)
-        c.setPadding(dp(14), dp(12), dp(14), dp(12))
+        c.background = glass(Color.parseColor("#10233B"), Color.parseColor("#2A4E73"), 20f)
+        c.setPadding(dp(16), dp(14), dp(16), dp(14))
+        c.elevation = dp(4).toFloat()
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.bottomMargin = dp(10); c.layoutParams = lp
         return c
@@ -635,9 +639,9 @@ class MainActivity : Activity() {
 
     private fun addCard(parent: LinearLayout, title: String, body: String, buttonText: String? = null, onClick: (() -> Unit)? = null) {
         val c = cardBox()
-        c.addView(label(title, 17f, Color.parseColor("#C6FF00"), true))
+        c.addView(label(title, 17f, Color.parseColor("#E3B341"), true))
         if (body.isNotEmpty()) {
-            val b = label(body, 14f, Color.parseColor("#E8F0FF"))
+            val b = label(body, 14f, Color.parseColor("#F3F6FB"))
             b.setLineSpacing(0f, 1.2f); b.setPadding(0, dp(6), 0, 0); c.addView(b)
         }
         val click = onClick
@@ -647,7 +651,9 @@ class MainActivity : Activity() {
             lp.topMargin = dp(10); btn.layoutParams = lp; c.addView(btn)
         }
         if (click != null) c.setOnClickListener { click() }
+        c.alpha = 0f; c.translationY = dp(10).toFloat()
         parent.addView(c)
+        c.animate().alpha(1f).translationY(0f).setDuration(220).start()
     }
 
     private fun barText(done: Int, total: Int): String {
@@ -683,47 +689,26 @@ class MainActivity : Activity() {
                     ?: "No recorded mistakes yet. Review a game to start.") +
                 "\nPuzzles solved: " + prefs.getInt("puzzles_solved_count", 0) +
                 "   Lessons: " + lessonsDone() + "/" + totalLessons(),
-            14f, Color.parseColor("#E8F0FF"))
+            14f, Color.parseColor("#F3F6FB"))
         coachText.setPadding(dp(12), 0, 0, 0)
         coachRow.addView(coachText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         coachCard.addView(coachRow)
-        val coachBtn = actionButton("Train My Weakness", true) { startPuzzle(PuzzleKind.NORMAL) }
+        val coachBtn = if (puzzlesUnlocked())
+            actionButton("Train My Weakness", true) { startPuzzle(PuzzleKind.NORMAL) }
+        else
+            actionButton("🔒 Analyse A Game To Unlock Puzzles", true) { showPage(Page.ANALYSE) }
         val coachLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         coachLp.topMargin = dp(10); coachBtn.layoutParams = coachLp
         coachCard.addView(coachBtn)
         homeLayout.addView(coachCard)
-        addCard(homeLayout, "♟ Train Hub",
-            "Puzzle Trainer by weakness, Blunder Preventer, Endgame Trainer, Puzzle Rush, Advantage Conversion, courses.",
-            "Open Train Hub") { showPage(Page.TRAIN) }
-        addCard(homeLayout, "★ Analyse Hub",
-            "AI Coach summary, game review, Chess.com batch, all-time stats, opening explorer, opponent scouting.",
-            "Open Analyse Hub") { showPage(Page.ANALYSE) }
-        addCard(homeLayout, "♞ Play vs AI",
-            "5 levels: Beginner 500 to Grandmaster 2400+. Tough tactics, brilliant hints, undo the AI move and play it yourself.",
-            "Play Now") { showPage(Page.PLAY) }
-        addCard(homeLayout, "♝ Continue Learning",
-            "Lessons progress  " + barText(lessonsDone(), totalLessons()) +
-                "\nCourses: openings, tactics, strategy, endgames, famous players, GM student path.",
-            "Open Courses") { showPage(Page.LEARN) }
-        addCard(homeLayout, "♜ Techniques & Knowledge",
-            "Grandmaster course chapters in clear pages: mindset, openings, tactics, strategy, endgames, training system.",
-            "Read Techniques") { buildTechniques(); showPage(Page.TECHNIQUES) }
-        addCard(homeLayout, "♟ Daily Puzzles",
-            "Solved: " + prefs.getInt("puzzles_solved_count", 0) +
-                "   Mistakes recorded: " + mistakes.size +
-                (weakestType()?.let { "\nWeakest area: $it" } ?: "\nReview a game to create puzzles from your mistakes."),
-            "Solve Puzzles") { showPage(Page.PUZZLES) }
-        addCard(homeLayout, "♚ Analyse All Chess.com Games",
-            "Enter username once. Your latest 100 games are analysed automatically (about 10-15 minutes). See common mistakes among all games and your improvement plan.",
-            "Batch Analysis") { showPage(Page.CHESSCOM) }
-        addCard(homeLayout, "📊 All-Time Stats",
-            "Ratings, trends, openings, colour split, streaks and insights from ALL your Chess.com games, first game to today.",
-            "Open Stats") { showPage(Page.STATS) }
-        addCard(homeLayout, "♔ Your Progress",
+        addCard(homeLayout, "♔ At A Glance",
             "Record vs AI: W " + prefs.getInt("wins", 0) + "  L " + prefs.getInt("losses", 0) +
-                "  D " + prefs.getInt("draws", 0) + "\nLessons  " + barText(lessonsDone(), totalLessons()),
-            "Open Profile") { showPage(Page.PROFILE) }
+                "  D " + prefs.getInt("draws", 0) +
+                "\nLessons  " + barText(lessonsDone(), totalLessons()) +
+                "\nPuzzles solved: " + prefs.getInt("puzzles_solved_count", 0) +
+                "   Mistakes recorded: " + mistakes.size +
+                "\nUse the bottom navigation: Train, Play, Analyse, Profile. Each feature lives in exactly one place.")
     }
 
     private fun buildProfile() {
@@ -736,22 +721,18 @@ class MainActivity : Activity() {
         addCard(profileLayout, "♔ Record vs AI",
             "Wins " + prefs.getInt("wins", 0) + "   Losses " + prefs.getInt("losses", 0) + "   Draws " + prefs.getInt("draws", 0) +
                 "\nAI level: " + levelNames[level - 1])
-        addCard(profileLayout, "♝ Lessons", barText(lessonsDone(), totalLessons()) + " lessons complete",
-            "Continue Lessons") { showPage(Page.LEARN) }
+        addCard(profileLayout, "♝ Lessons", barText(lessonsDone(), totalLessons()) + " lessons complete")
         addCard(profileLayout, "♟ Puzzles & Mistakes",
             "Puzzles solved: " + prefs.getInt("puzzles_solved_count", 0) +
                 "\nMistakes recorded: " + mistakes.size +
-                (weakestType()?.let { "\nWeakest area: $it" } ?: "") + "\n\n" + typeText,
-            "Train Weakest Area") { showPage(Page.PUZZLES) }
+                (weakestType()?.let { "\nWeakest area: $it" } ?: "") + "\n\n" + typeText)
         val user = prefs.getString("chesscom_username", "") ?: ""
         val remember = prefs.getString("batch_remember", "") ?: ""
         if (remember.isNotEmpty()) {
-            addCard(profileLayout, "📌 Improvements To Remember", remember,
-                "Generate My Improvement PDF") { showPage(Page.CHESSCOM); generatePersonalPdf() }
+            addCard(profileLayout, "📌 Improvements To Remember", remember)
         }
         addCard(profileLayout, "♚ Chess.com",
-            if (user.isEmpty()) "No username saved yet." else "Username: $user\nRun batch analysis to update common mistakes.",
-            "Analyse All Games") { showPage(Page.CHESSCOM) }
+            if (user.isEmpty()) "No username saved yet." else "Username: $user")
     }
 
     private fun buildTechniques() {
@@ -759,16 +740,13 @@ class MainActivity : Activity() {
         techniquesLayout.removeAllViews()
         val intro = label("Tap a chapter. Each chapter is its own clear page. " +
             "This is the grandmaster course PDF content, readable inside the app.",
-            14f, Color.parseColor("#E8F0FF"))
+            14f, Color.parseColor("#F3F6FB"))
         intro.setPadding(0, 0, 0, dp(12)); techniquesLayout.addView(intro)
         Knowledge.chapters.forEach { ch ->
             addCard(techniquesLayout, ch.icon + "  " + ch.title, ch.subtitle, "Read Chapter") {
                 showTechniqueChapter(ch)
             }
         }
-        addCard(techniquesLayout, "♝ Practice What You Read",
-            "Techniques become skill only on the board. Do the matching course lessons.",
-            "Open Courses") { showPage(Page.LEARN) }
     }
 
     private fun showTechniqueChapter(ch: KnowledgeChapter) {
@@ -791,13 +769,6 @@ class MainActivity : Activity() {
             else buf.append(line).append("\n")
         }
         flush()
-        addCard(techniquesLayout, "Practice This Chapter",
-            "Open the matching course and play the lesson moves on the board.",
-            "Open Matching Course") {
-            showPage(Page.LEARN)
-            val course = Content.courses.getOrNull(ch.courseIndex)
-            if (course != null) showCoursePopup(ch.courseIndex, course)
-        }
         showPage(Page.TECHNIQUES)
     }
 
@@ -1157,7 +1128,7 @@ class MainActivity : Activity() {
                 " to move. Tap pieces to explore, Hint for best move."
         }
         turnView.setTextColor(
-            if (thinking) Color.parseColor("#00E5FF") else Color.parseColor("#C6FF00")
+            if (thinking) Color.parseColor("#14B8A6") else Color.parseColor("#E3B341")
         )
         evalBar.evalCp = ChessEngine.evaluate(displayState)
         evalBar.invalidate()
@@ -1686,7 +1657,28 @@ class MainActivity : Activity() {
             "Rd8+ forces the king to move and your rook dominates the seventh/eighth rank. Active rook plus safe king converts an extra exchange easily.")
     )
 
+    // v7: puzzles unlock only after at least one game has been analysed.
+    private fun puzzlesUnlocked(): Boolean =
+        spotQueue.isNotEmpty() ||
+            (prefs.getStringSet("reviewed_keys", emptySet()) ?: emptySet()).isNotEmpty() ||
+            parseAnalysedStats(prefs.getString("stats_analysed_json", "") ?: "").isNotEmpty() ||
+            loadMistakes().isNotEmpty()
+
+    private fun showPuzzleLocked() {
+        mode = Mode.PLAY
+        showPage(Page.ANALYSE)
+        showPopup(
+            "🔒 Puzzles Locked",
+            "Analyse a game first.\n\n" +
+                "Puzzles in Zen Chess come from YOUR games: your mistakes, your missed tactics, your blunders. " +
+                "No generic puzzle spam before that.\n\n" +
+                "Analyse one game (Game Review, Import PGN, or Chess.com batch) and mistake + spot puzzles unlock immediately.",
+            "Analyse A Game", { showPage(Page.REVIEW) },
+            "Close", { }, bodyHeightDp = 340)
+    }
+
     private fun startPuzzle(kind: PuzzleKind) {
+        if (!puzzlesUnlocked()) { showPuzzleLocked(); return }
         puzzleKind = kind
         if (kind == PuzzleKind.RUSH) {
             rushScore = 0
@@ -1728,6 +1720,7 @@ class MainActivity : Activity() {
     }
 
     private fun nextPuzzle() {
+        if (!puzzlesUnlocked()) { showPuzzleLocked(); return }
         // Spot puzzles from batch analysis go first: train the mistake on the spot.
         if (spotQueue.isNotEmpty() && puzzleKind == PuzzleKind.NORMAL) {
             loadPuzzle(spotQueue.removeFirst(), true,
@@ -1739,7 +1732,7 @@ class MainActivity : Activity() {
             if (rushScore > best) prefs.edit().putInt("rush_best", rushScore).apply()
             puzzleView.text = "⏱ Puzzle Rush finished. Score: $rushScore" +
                 (if (rushScore >= best && rushScore > 0) "  NEW BEST!" else "  Best: $best") +
-                "\nTap Train Hub to play again."
+                "\nStart Puzzle Rush again from Train."
             setStatus("Puzzle Rush finished. Score $rushScore.")
             rushEndAt = 0L
             return
@@ -1953,7 +1946,7 @@ class MainActivity : Activity() {
                         "Type: " + pz.type + (if (fromMistake) " (from your own game)" else "") +
                         "\n\nWHY IT WORKS\n" + explanation,
                     "Next Puzzle", { nextPuzzle(); scrollToTop() },
-                    "Back To Game", { backToGame() },
+                    "Train Hub", { showPage(Page.TRAIN) },
                     bodyHeightDp = 360
                 )
             }
@@ -1965,6 +1958,12 @@ class MainActivity : Activity() {
         if (!::trainLayout.isInitialized) return
         trainLayout.removeAllViews()
         val weak = weakestType()
+        if (!puzzlesUnlocked()) {
+            addCard(trainLayout, "🔒 Puzzles Locked",
+                "Analyse a game first. Your mistake and spot puzzles unlock after your first analysed game. " +
+                    "Courses and techniques below are open now.",
+                "Analyse A Game") { showPage(Page.ANALYSE) }
+        } else {
         addCard(trainLayout, "♟ Puzzle Trainer" + (weak?.let { " - Weakness: $it" } ?: ""),
             "Puzzles from your own mistakes first, then your weakest type. Move the pieces on the board: tap piece, tap target, or drag.",
             "Start Puzzle Trainer") { startPuzzle(PuzzleKind.NORMAL) }
@@ -1982,6 +1981,7 @@ class MainActivity : Activity() {
         addCard(trainLayout, "▲ Advantage Conversion",
             "Winning positions you must convert cleanly. No counterplay, no stalemate, finish the job.",
             "Convert Advantages") { startPuzzle(PuzzleKind.ADVANTAGE) }
+        }
         addCard(trainLayout, "♝ Courses & Lessons",
             "Progress  " + barText(lessonsDone(), totalLessons()) +
                 "\nOpenings, tactics, strategy, endgames, famous players, GM habits.",
@@ -2011,8 +2011,7 @@ class MainActivity : Activity() {
             if (remember.isNotEmpty()) coach.append("\n\nRemember:\n").append(remember)
             coach.append("\n\nToday: 15 min mistake puzzles, 1 lesson, 1 serious game + full review.")
         }
-        addCard(analyseLayout, "🧠 AI Coach Summary", coach.toString(),
-            "Train My Weakness") { startPuzzle(PuzzleKind.NORMAL) }
+        addCard(analyseLayout, "🧠 AI Coach Summary", coach.toString())
         addCard(analyseLayout, "★ Game Review",
             "Analyse any game move by move: accuracy, Brilliant/Best/Mistake/Blunder symbols, best-move arrow, explanation, 10-step plan. Import PGN or FEN.",
             "Open Game Review") { showPage(Page.REVIEW) }
@@ -2027,11 +2026,9 @@ class MainActivity : Activity() {
         val allGames = parseStatGames(prefs.getString("stats_all_games_json", "") ?: "")
         if (allGames.isEmpty()) {
             addCard(analyseLayout, "♝ Opening Explorer & Repertoire",
-                "Refresh All-Time Stats first. Then your openings appear here with score %, best and worst, so you keep what works and fix what leaks.",
-                "Refresh Stats") { showPage(Page.STATS) }
+                "Refresh All-Time Stats first. Then your openings appear here with score %, best and worst, so you keep what works and fix what leaks.")
             addCard(analyseLayout, "⚔ Opponent Scouting",
-                "Refresh All-Time Stats first. Then see who you face most, your score against them, and your nemesis.",
-                "Refresh Stats") { showPage(Page.STATS) }
+                "Refresh All-Time Stats first. Then see who you face most, your score against them, and your nemesis.")
         } else {
             val byOpening = allGames.groupBy { it.opening }.entries
                 .filter { it.value.size >= 2 }
@@ -2050,8 +2047,7 @@ class MainActivity : Activity() {
             addCard(analyseLayout, "♝ Opening Explorer & Repertoire",
                 openingText +
                     (bestOpening?.let { "\n\nKeep: ${it.first} (${it.second}% score). Deepen this." } ?: "") +
-                    (worstOpening?.let { "\nFix or drop: ${it.first} (${it.second}% score). Learn its main plan in Courses." } ?: ""),
-                "Open Opening Courses") { showPage(Page.LEARN) }
+                    (worstOpening?.let { "\nFix or drop: ${it.first} (${it.second}% score). Learn its main plan in Courses." } ?: ""))
             val byOpp = allGames.groupBy { it.opponent }.entries.sortedByDescending { it.value.size }
             val oppText = byOpp.take(8).joinToString("\n") { (name, gs) ->
                 val w = gs.count { it.outcome == "Won" }; val l = gs.count { it.outcome == "Lost" }
@@ -2063,8 +2059,7 @@ class MainActivity : Activity() {
                     gs.size - gs.count { it.outcome == "Won" } - gs.count { it.outcome == "Lost" })
             }
             addCard(analyseLayout, "⚔ Opponent Scouting",
-                oppText + (nemesis?.let { "\n\nNemesis: ${it.key}. Review your losses against them, find the repeated mistake, then train it in Blunder Preventer." } ?: ""),
-                "Open Blunder Preventer") { startPuzzle(PuzzleKind.BLUNDER) }
+                oppText + (nemesis?.let { "\n\nNemesis: ${it.key}. Review your losses against them, find the repeated mistake, then train it in Blunder Preventer." } ?: ""))
         }
     }
 
@@ -2121,7 +2116,7 @@ class MainActivity : Activity() {
         onSecondary: (() -> Unit)? = null,
         bodyHeightDp: Int = 430
     ) {
-        val bodyView = label(body, 15f, Color.parseColor("#E8F0FF"))
+        val bodyView = label(body, 15f, Color.parseColor("#F3F6FB"))
         bodyView.setLineSpacing(0f, 1.18f)
         showCustomPopup(title, bodyView, primaryLabel, onPrimary, secondaryLabel, onSecondary, bodyHeightDp)
     }
@@ -2138,9 +2133,9 @@ class MainActivity : Activity() {
         if (isFinishing) return
         val container = LinearLayout(this)
         container.orientation = LinearLayout.VERTICAL
-        container.background = glass(Color.parseColor("#0D1322"), Color.parseColor("#00E5FF"), 20f)
+        container.background = glass(Color.parseColor("#0B1A2C"), Color.parseColor("#14B8A6"), 20f)
         container.setPadding(dp(18), dp(16), dp(18), dp(14))
-        val titleView = label(title, 20f, Color.parseColor("#C6FF00"), true)
+        val titleView = label(title, 20f, Color.parseColor("#E3B341"), true)
         titleView.setPadding(0, 0, 0, dp(10))
         container.addView(titleView)
         val scroll = ScrollView(this)
@@ -2172,10 +2167,10 @@ class MainActivity : Activity() {
         val e = EditText(this)
         e.hint = hintText
         e.setText(initial)
-        e.setTextColor(Color.parseColor("#E8F0FF"))
-        e.setHintTextColor(Color.parseColor("#7E8DB0"))
+        e.setTextColor(Color.parseColor("#F3F6FB"))
+        e.setHintTextColor(Color.parseColor("#8FA3BC"))
         e.textSize = 14f
-        e.background = glass(Color.parseColor("#141B2E"), Color.parseColor("#2E4A6B"), 12f)
+        e.background = glass(Color.parseColor("#132A45"), Color.parseColor("#2A4E73"), 12f)
         e.setPadding(dp(12), dp(10), dp(12), dp(10))
         e.minLines = lines
         e.gravity = Gravity.TOP or Gravity.START
@@ -2356,7 +2351,7 @@ class MainActivity : Activity() {
             "Paste a PGN from Chess.com: open the game, tap Share, then Download PGN or Copy PGN. " +
                 "No Chess.com login or password is needed. Choose your colour and the app reviews every move. " +
                 "Your mistakes are saved and become puzzles.",
-            14f, Color.parseColor("#B9C7E6")
+            14f, Color.parseColor("#A8B8CC")
         )
         info.setPadding(0, 0, 0, dp(10))
         container.addView(info)
@@ -2419,7 +2414,7 @@ class MainActivity : Activity() {
             "Paste a FEN position. The app loads it on the board and analyses the best move, " +
                 "evaluation and top candidate moves. After loading, tap pieces to explore moves for both sides, " +
                 "and use Hint for the best move.",
-            14f, Color.parseColor("#B9C7E6")
+            14f, Color.parseColor("#A8B8CC")
         )
         info.setPadding(0, 0, 0, dp(10))
         container.addView(info)
@@ -2594,12 +2589,12 @@ class MainActivity : Activity() {
         showPage(Page.CHESSCOM)
         chessComLayout.removeAllViews()
         // v5.1: live area - running summary on top, one report card per finished game below.
-        val liveHead = label("Live Game Reports", 17f, Color.parseColor("#C6FF00"), true)
+        val liveHead = label("Live Game Reports", 17f, Color.parseColor("#E3B341"), true)
         liveHead.setPadding(0, dp(8), 0, dp(8)); chessComLayout.addView(liveHead)
         val summary = label(
             "Fetching games... Each game's report will appear here as soon as it is analysed: game 1, then 2, then 3.",
-            14f, Color.parseColor("#E8F0FF"))
-        summary.background = glass(Color.parseColor("#101A30"), Color.parseColor("#2E4A6B"), 16f)
+            14f, Color.parseColor("#F3F6FB"))
+        summary.background = glass(Color.parseColor("#10233B"), Color.parseColor("#2A4E73"), 20f)
         summary.setPadding(dp(14), dp(12), dp(14), dp(12))
         val summaryLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -2736,7 +2731,7 @@ class MainActivity : Activity() {
             "\nTap to review this game now (analysis continues in background)"
         val spots = spotPuzzlesFor(r, done)
         val card = cardBox()
-        val head = label(text, 14f, Color.parseColor("#E8F0FF"))
+        val head = label(text, 14f, Color.parseColor("#F3F6FB"))
         head.setLineSpacing(0f, 1.18f)
         card.addView(head)
         val btnRow = LinearLayout(this); btnRow.orientation = LinearLayout.HORIZONTAL
@@ -2897,7 +2892,7 @@ class MainActivity : Activity() {
                 val (line, heading) = lines[i]
                 paint.textSize = if (heading) 15f else 11f
                 paint.typeface = if (heading) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                paint.color = if (heading) Color.parseColor("#0A3D5C") else Color.parseColor("#141A28")
+                paint.color = if (heading) Color.parseColor("#14532D") else Color.parseColor("#10233B")
                 if (line.isNotEmpty()) canvas.drawText(line, 44f, y, paint)
                 y += if (heading) 24f else 16f
                 i++
@@ -3043,15 +3038,12 @@ class MainActivity : Activity() {
         addCard(chessComLayout, "✖ Games Lost And Why (${lostGames.size})", lostText)
         val remember = rememberList(sortedTypes, weakestPhase)
         prefs.edit().putString("batch_remember", remember).apply()
-        addCard(chessComLayout, "📌 Improvements To Remember", remember,
-            "Train Prioritized Puzzles") { showPage(Page.PUZZLES) }
+        addCard(chessComLayout, "📌 Improvements To Remember", remember)
         addCard(chessComLayout, "📄 Personal Improvement PDF",
-            "Generate a PDF report with common mistakes, lost-game reasons, missed attacks and your remember list. Save or share it.",
-            "Generate My Improvement PDF") { generatePersonalPdf() }
+            "Use the Generate My Improvement PDF button above to save or share this report.")
         val topType = sortedTypes.firstOrNull()?.key
         addCard(chessComLayout, "▲ Your Improvement Plan",
-            improvementPlan(topType, weakestPhase),
-            "Train Mistake Puzzles") { showPage(Page.PUZZLES) }
+            improvementPlan(topType, weakestPhase))
         val courseIndex = when (topType) {
             "Opening principle" -> 0
             "Missed tactic" -> 1
@@ -3059,13 +3051,9 @@ class MainActivity : Activity() {
             else -> 4
         }
         addCard(chessComLayout, "♝ Lesson For Your #1 Mistake",
-            "Course: " + Content.courses[courseIndex].title + " - " + Content.courses[courseIndex].subtitle,
-            "Open Course Lessons") {
-            showPage(Page.LEARN)
-            showCoursePopup(courseIndex, Content.courses[courseIndex])
-        }
+            "Course: " + Content.courses[courseIndex].title + " - " + Content.courses[courseIndex].subtitle)
         // Per-game list, tap for replay
-        val head = label("Games (tap one for move-by-move replay)", 17f, Color.parseColor("#C6FF00"), true)
+        val head = label("Games (tap one for move-by-move replay)", 17f, Color.parseColor("#E3B341"), true)
         head.setPadding(0, dp(8), 0, dp(8)); chessComLayout.addView(head)
         val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         for (r in results) {
@@ -3086,7 +3074,7 @@ class MainActivity : Activity() {
                 "\nTap for separate game review replay"
             val spots = spotPuzzlesFor(r, results.indexOf(r) + 1)
             val card = cardBox()
-            val head = label(text, 14f, Color.parseColor("#E8F0FF"))
+            val head = label(text, 14f, Color.parseColor("#F3F6FB"))
             head.setLineSpacing(0f, 1.18f); card.addView(head)
             val btnRow = LinearLayout(this); btnRow.orientation = LinearLayout.HORIZONTAL
             btnRow.setPadding(0, dp(10), 0, 0)
@@ -3458,9 +3446,9 @@ class MainActivity : Activity() {
 
     private fun addChartCard(parent: LinearLayout, title: String, body: String, chart: View, heightDp: Int) {
         val c = cardBox()
-        c.addView(label(title, 17f, Color.parseColor("#C6FF00"), true))
+        c.addView(label(title, 17f, Color.parseColor("#E3B341"), true))
         if (body.isNotEmpty()) {
-            val b = label(body, 14f, Color.parseColor("#E8F0FF"))
+            val b = label(body, 14f, Color.parseColor("#F3F6FB"))
             b.setLineSpacing(0f, 1.2f); b.setPadding(0, dp(6), 0, dp(6)); c.addView(b)
         }
         chart.layoutParams = LinearLayout.LayoutParams(
@@ -3575,7 +3563,7 @@ class MainActivity : Activity() {
                     "First recorded: $firstR (${fmtDate(trendGames.first().endTime)})   Latest: $lastR   Peak: $peak\n" +
                         "Change: " + (if (change >= 0) "+$change" else "$change") +
                         " over ${trendGames.size} $mainClass games. Oldest left, newest right.",
-                    TrendView(this, trendGames.map { it.userRating.toFloat() }, "#C6FF00", 0), 150)
+                    TrendView(this, trendGames.map { it.userRating.toFloat() }, "#E3B341", 0), 150)
             }
             // Last 40 vs previous 40 score
             if (allGames.size >= 20) {
@@ -3600,7 +3588,7 @@ class MainActivity : Activity() {
                     "\nBars show score % (win = 100, draw = 50).",
                 BarsView(this, listOf(
                     "White" to scorePct(ww, wl, wd).toFloat(),
-                    "Black" to scorePct(bw, bl, bd).toFloat()), "#00E5FF", "%"), 130)
+                    "Black" to scorePct(bw, bl, bd).toFloat()), "#14B8A6", "%"), 130)
             // Openings
             val byOpening = allGames.groupBy { it.opening }
                 .entries.filter { it.value.size >= 2 }
@@ -3636,7 +3624,7 @@ class MainActivity : Activity() {
                 BarsView(this, byClass.entries.sortedByDescending { it.value.size }.map { (tc, gs) ->
                     val (w, l, d) = wld(gs)
                     tc.take(7) to scorePct(w, l, d).toFloat()
-                }, "#8FE388", "%"), 150)
+                }, "#6EE7B7", "%"), 150)
             // Streaks
             var longestWin = 0; var curWin = 0; var longestUnbeaten = 0; var curUnbeaten = 0
             var longestLoss = 0; var curLoss = 0
@@ -3691,7 +3679,7 @@ class MainActivity : Activity() {
             addChartCard(statsLayout, "🎯 Accuracy Trend (Latest ${analysed.size} Analysed)",
                 "Average accuracy: $avgAcc%   Blunders/game: $blPer   Mistakes/game: $miPer\n" +
                     "Oldest analysed game left, newest right.",
-                TrendView(this, analysed.map { it.accuracy.toFloat() }, "#00E5FF", 0), 150)
+                TrendView(this, analysed.map { it.accuracy.toFloat() }, "#14B8A6", 0), 150)
             addChartCard(statsLayout, "⚠ Blunders Per Game",
                 "Each bar is one analysed game. Tall bars = blunder games. " +
                     "Blunder check before every move cuts these first.",
@@ -3786,12 +3774,7 @@ class MainActivity : Activity() {
         if (insights.isEmpty()) insights.add(
             "• Refresh all-time stats and run the latest-100 batch analysis. Insights will appear here with exact fixes.")
         addCard(statsLayout, "💡 Zen Insights (What To Fix First)",
-            insights.joinToString("\n\n"),
-            "Train Mistake Puzzles") { showPage(Page.PUZZLES) }
-        addCard(statsLayout, "♚ Engine Batch Analysis",
-            "Stats above use ALL games metadata. Deep engine review (accuracy, blunders, common mistakes, PDF) " +
-                "runs on your latest 100 games, about 10-15 minutes, with progress and cancel.",
-            "Analyse Latest 100 Games") { showPage(Page.CHESSCOM) }
+            insights.joinToString("\n\n"))
     }
 
 
@@ -3806,27 +3789,15 @@ class MainActivity : Activity() {
         val intro = label(
             "Free grandmaster courses. Progress: $completed / $total lessons.  " + barText(completed, total) + "\n" +
                 "Tap a lesson: it opens on its own page with clear sections. Read, then play the move on the board.\n" +
-                "For theory chapters, open Techniques & Knowledge from Home.",
-            14f, Color.parseColor("#E8F0FF")
+                "For theory chapters, open Techniques & Knowledge from Train.",
+            14f, Color.parseColor("#F3F6FB")
         )
         intro.setPadding(0, 0, 0, dp(10))
         coursesLayout.addView(intro)
-        val current = currentLesson
-        if (current != null) {
-            val readBtn = actionButton("Open Current Lesson Page", true) {
-                showLessonPopup(currentCourseIndex, currentLessonIndex, current)
-            }
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            lp.bottomMargin = dp(10)
-            readBtn.layoutParams = lp
-            coursesLayout.addView(readBtn)
-        }
         Content.courses.forEachIndexed { ci, course ->
             val headerBox = LinearLayout(this)
             headerBox.orientation = LinearLayout.VERTICAL
-            headerBox.background = glass(Color.parseColor("#101A30"), Color.parseColor("#2E4A6B"), 14f)
+            headerBox.background = glass(Color.parseColor("#10233B"), Color.parseColor("#2A4E73"), 14f)
             headerBox.setPadding(dp(12), dp(10), dp(12), dp(10))
             val headerLp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3837,10 +3808,10 @@ class MainActivity : Activity() {
             val doneInCourse = course.lessons.indices.count { "$ci-$it" in done }
             val title = label(
                 course.title + "   ($doneInCourse/${course.lessons.size})",
-                17f, Color.parseColor("#C6FF00"), true
+                17f, Color.parseColor("#E3B341"), true
             )
             headerBox.addView(title)
-            val sub = label(course.subtitle + "\nTap for course overview", 12f, Color.parseColor("#8FE388"))
+            val sub = label(course.subtitle + "\nTap for course overview", 12f, Color.parseColor("#6EE7B7"))
             sub.setPadding(0, dp(3), 0, 0)
             headerBox.addView(sub)
             headerBox.setOnClickListener { showCoursePopup(ci, course) }
@@ -3858,13 +3829,6 @@ class MainActivity : Activity() {
                 coursesLayout.addView(b)
             }
         }
-        val back = actionButton("♜ Techniques & Knowledge", true) { buildTechniques(); showPage(Page.TECHNIQUES) }
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        lp.topMargin = dp(10)
-        back.layoutParams = lp
-        coursesLayout.addView(back)
     }
 
     private fun showCoursePopup(courseIndex: Int, course: Course) {
@@ -4011,11 +3975,11 @@ class MainActivity : Activity() {
             val rect = RectF(left, top, left + size, top + size)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = size * 0.20f
-            paint.color = Color.parseColor("#22365A")
+            paint.color = Color.parseColor("#23405F")
             canvas.drawArc(rect, 0f, 360f, false, paint)
             var start = -90f
             val parts = listOf(
-                wins to "#00C853", losses to "#E53935", draws to "#7E8DB0")
+                wins to "#10B981", losses to "#E53935", draws to "#8FA3BC")
             for ((value, color) in parts) {
                 if (value <= 0) continue
                 val sweep = value * 360f / total
@@ -4031,7 +3995,7 @@ class MainActivity : Activity() {
             val winPct = if (wins + losses + draws == 0) 0 else wins * 100 / total
             canvas.drawText("$winPct%", width / 2f, height / 2f, paint)
             paint.textSize = size * 0.11f
-            paint.color = Color.parseColor("#8FE388")
+            paint.color = Color.parseColor("#6EE7B7")
             canvas.drawText("wins", width / 2f, height / 2f + size * 0.17f, paint)
             paint.textAlign = Paint.Align.LEFT
         }
@@ -4055,14 +4019,14 @@ class MainActivity : Activity() {
             fun x(i: Int): Float = padL + if (values.size == 1) w / 2f else w * i / (values.size - 1)
             fun y(v: Float): Float = padT + h * (1f - (v - minV) / (maxV - minV))
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.5f
-            paint.color = Color.parseColor("#2E4A6B")
+            paint.color = Color.parseColor("#2A4E73")
             for (g in 0..3) {
                 val gy = padT + h * g / 3f
                 canvas.drawLine(padL, gy, padL + w, gy, paint)
             }
             paint.style = Paint.Style.FILL
             paint.textSize = dp(11).toFloat(); paint.typeface = Typeface.DEFAULT
-            paint.color = Color.parseColor("#8FE388"); paint.textAlign = Paint.Align.RIGHT
+            paint.color = Color.parseColor("#6EE7B7"); paint.textAlign = Paint.Align.RIGHT
             canvas.drawText(fmt(maxV), padL - dp(5), padT + dp(4), paint)
             canvas.drawText(fmt(minV), padL - dp(5), padT + h, paint)
             paint.textAlign = Paint.Align.LEFT
@@ -4107,7 +4071,7 @@ class MainActivity : Activity() {
             val slot = w / items.size
             val barW = (slot * 0.62f).coerceAtLeast(2f)
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.5f
-            paint.color = Color.parseColor("#2E4A6B")
+            paint.color = Color.parseColor("#2A4E73")
             canvas.drawLine(padL, padT + h, padL + w, padT + h, paint)
             val labelEvery = maxOf(1, items.size / 10)
             for ((i, item) in items.withIndex()) {
@@ -4122,7 +4086,7 @@ class MainActivity : Activity() {
                     val vText = if (item.second % 1f == 0f) item.second.toInt().toString() + suffix
                         else String.format(Locale.US, "%.1f", item.second) + suffix
                     canvas.drawText(vText, x + barW / 2f, padT + h - bh - dp(5), paint)
-                    paint.color = Color.parseColor("#8FE388"); paint.typeface = Typeface.DEFAULT
+                    paint.color = Color.parseColor("#6EE7B7"); paint.typeface = Typeface.DEFAULT
                     canvas.drawText(item.first.take(8), x + barW / 2f, height - dp(7).toFloat(), paint)
                     paint.textAlign = Paint.Align.LEFT
                 }
@@ -4139,11 +4103,11 @@ class MainActivity : Activity() {
             val w = width.toFloat()
             val h = height.toFloat()
             val frac = (1.0 / (1.0 + exp(-evalCp / 300.0))).toFloat().coerceIn(0.02f, 0.98f)
-            paint.color = Color.parseColor("#10131C")
+            paint.color = Color.parseColor("#0B1A2C")
             canvas.drawRoundRect(RectF(0f, 0f, w, h), h / 2, h / 2, paint)
-            paint.color = Color.parseColor("#E8F0FF")
+            paint.color = Color.parseColor("#F3F6FB")
             canvas.drawRoundRect(RectF(0f, 0f, w * frac, h), h / 2, h / 2, paint)
-            paint.color = Color.parseColor("#C6FF00")
+            paint.color = Color.parseColor("#E3B341")
             canvas.drawRect(w / 2 - 1f, 0f, w / 2 + 1f, h, paint)
         }
     }
@@ -4158,9 +4122,9 @@ class MainActivity : Activity() {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = stroke
             paint.strokeCap = Paint.Cap.ROUND
-            paint.color = Color.parseColor("#22365A")
+            paint.color = Color.parseColor("#23405F")
             canvas.drawArc(rect, -90f, 360f, false, paint)
-            paint.color = Color.parseColor("#C6FF00")
+            paint.color = Color.parseColor("#E3B341")
             canvas.drawArc(rect, -90f, 360f * pct.coerceIn(0, 100) / 100f, false, paint)
             paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.CENTER
@@ -4169,7 +4133,7 @@ class MainActivity : Activity() {
             paint.textSize = size * 0.26f
             canvas.drawText("$pct%", size / 2f, size / 2f + size * 0.06f, paint)
             paint.textSize = size * 0.13f
-            paint.color = Color.parseColor("#8FE388")
+            paint.color = Color.parseColor("#6EE7B7")
             canvas.drawText(caption, size / 2f, size / 2f + size * 0.24f, paint)
             paint.textAlign = Paint.Align.LEFT
         }
@@ -4253,12 +4217,12 @@ class MainActivity : Activity() {
                     paint.style = Paint.Style.FILL
                     paint.color = when {
                         square == checkSquare -> Color.parseColor("#E53935")
-                        square == selectedSquare -> Color.parseColor("#C6FF00")
-                        square == dragSquare && dragFrom >= 0 -> Color.parseColor("#00E5FF")
+                        square == selectedSquare -> Color.parseColor("#E3B341")
+                        square == dragSquare && dragFrom >= 0 -> Color.parseColor("#14B8A6")
                         lastMove != null && (square == lastMove!!.from || square == lastMove!!.to) ->
-                            if (light) Color.parseColor("#D8E98A") else Color.parseColor("#8FA84B")
-                        light -> Color.parseColor("#C9D4EC")
-                        else -> Color.parseColor("#3A4A73")
+                            if (light) Color.parseColor("#F2D38A") else Color.parseColor("#B98A2F")
+                        light -> Color.parseColor("#E8DCC3")
+                        else -> Color.parseColor("#2F5D50")
                     }
                     canvas.drawRect(col * cell, row * cell, (col + 1) * cell, (row + 1) * cell, paint)
 
@@ -4266,11 +4230,11 @@ class MainActivity : Activity() {
                     paint.textSize = cell * 0.18f
                     paint.typeface = Typeface.DEFAULT_BOLD
                     if (col == 0) {
-                        paint.color = if (light) Color.parseColor("#3A4A73") else Color.parseColor("#C9D4EC")
+                        paint.color = if (light) Color.parseColor("#2F5D50") else Color.parseColor("#E8DCC3")
                         canvas.drawText((rank + 1).toString(), col * cell + dp(3), row * cell + cell * 0.24f, paint)
                     }
                     if (row == 7) {
-                        paint.color = if (light) Color.parseColor("#3A4A73") else Color.parseColor("#C9D4EC")
+                        paint.color = if (light) Color.parseColor("#2F5D50") else Color.parseColor("#E8DCC3")
                         val letter = "abcdefgh"[file].toString()
                         canvas.drawText(letter, (col + 1) * cell - cell * 0.22f, (row + 1) * cell - dp(3), paint)
                     }
@@ -4303,11 +4267,11 @@ class MainActivity : Activity() {
                 // Outline
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = cell * 0.045f
-                paint.color = if (piece > 0) Color.parseColor("#10131C") else Color.parseColor("#E8F0FF")
+                paint.color = if (piece > 0) Color.parseColor("#0B1A2C") else Color.parseColor("#F3F6FB")
                 canvas.drawText(glyph, cx, baseline, paint)
                 // Fill
                 paint.style = Paint.Style.FILL
-                paint.color = if (piece > 0) Color.WHITE else Color.parseColor("#10131C")
+                paint.color = if (piece > 0) Color.WHITE else Color.parseColor("#0B1A2C")
                 canvas.drawText(glyph, cx, baseline, paint)
             }
             paint.textAlign = Paint.Align.LEFT
@@ -4334,10 +4298,10 @@ class MainActivity : Activity() {
                 val badgeY = by - cell * 0.34f
                 paint.style = Paint.Style.FILL
                 paint.color = when (entry.symbol) {
-                    "!!" -> Color.parseColor("#00E5FF")
-                    "!" -> Color.parseColor("#00C853")
-                    "★" -> Color.parseColor("#C6FF00")
-                    "✓" -> Color.parseColor("#8FE388")
+                    "!!" -> Color.parseColor("#14B8A6")
+                    "!" -> Color.parseColor("#10B981")
+                    "★" -> Color.parseColor("#E3B341")
+                    "✓" -> Color.parseColor("#6EE7B7")
                     "?!" -> Color.parseColor("#FFD600")
                     "?" -> Color.parseColor("#FF9100")
                     else -> Color.parseColor("#E53935")
@@ -4348,7 +4312,7 @@ class MainActivity : Activity() {
                 paint.color = Color.WHITE
                 canvas.drawCircle(badgeX, badgeY, cell * 0.21f, paint)
                 paint.style = Paint.Style.FILL
-                paint.color = Color.parseColor("#0A0F1A")
+                paint.color = Color.parseColor("#07111F")
                 paint.textAlign = Paint.Align.CENTER
                 paint.typeface = Typeface.DEFAULT_BOLD
                 paint.textSize = cell * (if (entry.symbol.length > 1) 0.20f else 0.26f)
@@ -4359,7 +4323,7 @@ class MainActivity : Activity() {
             // Border
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = dp(2).toFloat()
-            paint.color = Color.parseColor("#00E5FF")
+            paint.color = Color.parseColor("#14B8A6")
             canvas.drawRect(1f, 1f, width - 1f, height - 1f, paint)
             paint.style = Paint.Style.FILL
         }

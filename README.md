@@ -2,6 +2,10 @@
 
 Epic chess app. English interface. No API key. Engine, courses and puzzles run on the phone; internet is used only to fetch your public Chess.com games by username.
 
+## v7
+- Premium navy/emerald/gold UI, duplicate options removed (each feature one entry point), subtle animations
+- Puzzles locked until first game analysed ('Analyse a game first'); then mistake/spot puzzles unlock
+
 ## Features
 - Play vs AI: 5 levels, Beginner 500 to Grandmaster 2400+
 - Pass and play: 2 players on one phone
@@ -9,7 +13,6 @@ Epic chess app. English interface. No API key. Engine, courses and puzzles run o
 - Legal moves only: castling, en passant, promotion, check, checkmate, stalemate, draws
 - Eval bar, hint arrow (hint uses deepest timed search, labelled Brilliant/Best with tactic name)
 - Undo takes back the AI move so you can play that move yourself; AI then continues
-- Take Back button in Review as well
 - Resign, flip board, play as White or Black
 - Game review: accuracy plus move-by-move board replay (Prev / Next under the
   board) for your own games and imported Chess.com / PGN games. Symbol badge on
