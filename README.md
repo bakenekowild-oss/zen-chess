@@ -2,6 +2,24 @@
 
 Epic chess app. English interface. No API key. Engine, courses and puzzles run on the phone; internet is used only to fetch your public Chess.com games by username.
 
+## v10
+- Performance Comparison radar (Analyse -> Performance Radar): Opening, Tactics,
+  Ending, Advantage Conversion, Resourcefulness and Time Management scores from
+  your analysed Chess.com games, rating-range peer comparison clearly labelled
+  as an ESTIMATE (not measured peer data), interpretation per aspect with %,
+  verdict vs peer estimate, fix, linked lesson and Review/Train button.
+  Advantage/resourcefulness use engine eval signals (+200cp / -200cp) recorded
+  during batch analysis; older batches show labelled fallbacks until re-run.
+- Studies / Training Library (Learn tab): structured studies grouped by
+  Openings / Middlegame / Endgames / Positional / Master Games / Other with
+  lesson counts, search modules by title or description, bookmarked courses,
+  My Studies (save your own mistake positions and replay them as long puzzles),
+  themed practices (fork, pin, Lucena, sacrifice, restriction, calculation...).
+- Knowledge expanded: 14 courses, 68 lessons (new Openings II, Middlegame Plans,
+  Positional Play, Master Games II, Endgames II, Calculation & Defence) and
+  13 knowledge chapters. Every new lesson move verified legal with the engine.
+- versionCode 13 / versionName 10.0. Install over v9, do not uninstall.
+
 ## v8
 - Full game review fixed: completed/imported/Chess.com games review EVERY move;
   in-progress games are labelled clearly (moves played so far only)

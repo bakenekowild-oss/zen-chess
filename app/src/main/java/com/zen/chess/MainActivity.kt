@@ -53,7 +53,7 @@ class MainActivity : Activity() {
     private enum class Mode { PLAY, PUZZLE, LESSON, ANALYSIS }
     private enum class Tab { PLAY, REVIEW, PUZZLES, COURSES }
     // v4: separate clear pages. Board is shown only on pages that need it.
-    private enum class Page { HOME, TRAIN, PLAY, ANALYSE, LEARN, LESSON, TECHNIQUES, PUZZLES, REVIEW, CHESSCOM, STATS, PROFILE }
+    private enum class Page { HOME, TRAIN, PLAY, ANALYSE, LEARN, LESSON, TECHNIQUES, PUZZLES, REVIEW, CHESSCOM, STATS, PROFILE, PERFORMANCE }
     private enum class PuzzleKind { NORMAL, BLUNDER, ENDGAME, RUSH, ADVANTAGE }
 
     private val prefs by lazy { getSharedPreferences("zen_chess", Context.MODE_PRIVATE) }
@@ -114,6 +114,9 @@ class MainActivity : Activity() {
     @Volatile private var statsCancelled: Boolean = false
     private var statsRunning: Boolean = false
     private var lastReportText: String = ""
+    // v10 Studies / Training Library state
+    private var studySearch: String = ""
+    private var studyCategory: String = "All"
 
     // Puzzle / lesson
     private var currentPuzzle: Puzzle? = null
@@ -179,6 +182,8 @@ class MainActivity : Activity() {
     private lateinit var trainLayout: LinearLayout
     private lateinit var analysePanel: LinearLayout
     private lateinit var analyseLayout: LinearLayout
+    private lateinit var performancePanel: LinearLayout
+    private lateinit var performanceLayout: LinearLayout
     private lateinit var statsPanel: LinearLayout
     private lateinit var statsLayout: LinearLayout
     private lateinit var statsUserEdit: EditText
@@ -577,6 +582,10 @@ class MainActivity : Activity() {
         analyseLayout = LinearLayout(this); analyseLayout.orientation = LinearLayout.VERTICAL
         analysePanel.addView(analyseLayout); root.addView(analysePanel)
 
+        performancePanel = panel()
+        performanceLayout = LinearLayout(this); performanceLayout.orientation = LinearLayout.VERTICAL
+        performancePanel.addView(performanceLayout); root.addView(performancePanel)
+
         scrollView = ScrollView(this)
         scrollView.addView(root)
         val outer = LinearLayout(this)
@@ -640,12 +649,13 @@ class MainActivity : Activity() {
         statsPanel.visibility = if (pg == Page.STATS) View.VISIBLE else View.GONE
         trainPanel.visibility = if (pg == Page.TRAIN) View.VISIBLE else View.GONE
         analysePanel.visibility = if (pg == Page.ANALYSE) View.VISIBLE else View.GONE
+        performancePanel.visibility = if (pg == Page.PERFORMANCE) View.VISIBLE else View.GONE
         val (title, help) = when (pg) {
             Page.HOME -> "⌂ Home: Coach Summary" to "Information only. Every action lives on its own page below."
             Page.TRAIN -> "♟ Train: Puzzles Only" to "Long puzzles from your own games only. Courses live in Learn, games in Play, analysis in Analyse."
             Page.ANALYSE -> "★ Analyse" to "Game review, Chess.com batch analysis, all-time stats, openings, opponent scouting and your AI coach summary."
             Page.PLAY -> "♞ Play" to "Play vs AI or 2 players. Hint = best move. Undo takes back the AI move so you can play it yourself."
-            Page.LEARN -> "♝ Learn: Courses Only" to "Courses, lessons and techniques only. No puzzles, no games, no analysis here."
+            Page.LEARN -> "📚 Studies: Training Library" to "Structured studies grouped by opening, middlegame, endgame, positional play, master games and more. Search modules, bookmark courses, save your own mistake studies."
             Page.LESSON -> "♝ Lesson" to "Read each section, then play the lesson move on the board above."
             Page.TECHNIQUES -> "♜ Techniques & Knowledge" to "Grandmaster course chapters, clear and readable. Tap a chapter."
             Page.PUZZLES -> "♟ Puzzles" to "First from your own mistakes, then your weakest type. Find the best move."
@@ -653,6 +663,7 @@ class MainActivity : Activity() {
             Page.CHESSCOM -> "♚ Chess.com Batch Analysis" to "Username only, no password. All latest games analysed automatically."
             Page.STATS -> "📊 All-Time Stats" to "Better than Chess.com stats: ratings, trends, colour, openings, streaks and insights from ALL your games."
             Page.PROFILE -> "♔ Profile: Record Only" to "Your record and progress only. No actions are duplicated here."
+            Page.PERFORMANCE -> "📊 Performance Comparison" to "Six aspects from your analysed games: Opening, Tactics, Ending, Advantage Conversion, Resourcefulness, Time Management. Peer scores are an estimate from your rating range, not measured peer data."
         }
         pageTitleView.text = title
         pageHelpView.text = help
@@ -660,7 +671,7 @@ class MainActivity : Activity() {
             val active = navPage == pg ||
                 (navPage == Page.TRAIN && pg == Page.PUZZLES) ||
                 (navPage == Page.LEARN && pg in setOf(Page.LESSON, Page.TECHNIQUES)) ||
-                (navPage == Page.ANALYSE && pg in setOf(Page.REVIEW, Page.CHESSCOM, Page.STATS))
+                (navPage == Page.ANALYSE && pg in setOf(Page.REVIEW, Page.CHESSCOM, Page.STATS, Page.PERFORMANCE))
             btn.background = if (active) {
                 val d = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                     intArrayOf(Color.parseColor("#10B981"), Color.parseColor("#E3B341")))
@@ -680,6 +691,7 @@ class MainActivity : Activity() {
             } else if (mode != Mode.PUZZLE) nextPuzzle()
             Page.TRAIN -> buildTrain()
             Page.ANALYSE -> buildAnalyse()
+            Page.PERFORMANCE -> buildPerformance()
             else -> {}
         }
         scrollToTop()
@@ -1372,7 +1384,12 @@ class MainActivity : Activity() {
         val entries: List<ReviewEntry>,
         val newMistakes: List<MistakeRecord>,
         val moveText: String,
-        val analysedMoves: Int
+        val analysedMoves: Int,
+        // v10 performance radar raw signals (user perspective)
+        val hadAdvantage: Boolean = false,
+        val hadDisadvantage: Boolean = false,
+        val maxUserEval: Int = 0,
+        val minUserEval: Int = 0
     )
 
     private fun detailedMistakeType(state: ChessState, played: Move, best: Move?, moveNumber: Int): String {
@@ -1416,6 +1433,7 @@ class MainActivity : Activity() {
         val phaseCount = mutableMapOf<String, Int>()
         val entries = mutableListOf<ReviewEntry>()
         var whiteLoss = 0; var whiteMoves = 0; var blackLoss = 0; var blackMoves = 0
+        var maxUserEval = Int.MIN_VALUE; var minUserEval = Int.MAX_VALUE
         val newMistakes = mutableListOf<MistakeRecord>()
         for (i in moves.indices) {
             if (!shouldContinue()) return null
@@ -1447,6 +1465,12 @@ class MainActivity : Activity() {
                 explanation = explainReviewMove(state, played, bestMove, label, loss, moveNo, bestScore, playedScore)
             ))
             if (isAnalysedSide) {
+                // v10: eval from the analysed player's perspective.
+                // bestScore is White-perspective; flip for Black.
+                val userEval = (if (analyseWhite) bestScore else -bestScore)
+                    .coerceIn(-1500, 1500)
+                if (userEval > maxUserEval) maxUserEval = userEval
+                if (userEval < minUserEval) minUserEval = userEval
                 analysed++; totalLoss += loss
                 counts[label] = (counts[label] ?: 0) + 1
                 val phase = phaseOf(state, moveNo)
@@ -1470,7 +1494,11 @@ class MainActivity : Activity() {
             counts = counts, detailedTypes = detailed,
             phaseLoss = phaseLoss, phaseCount = phaseCount,
             entries = entries, newMistakes = newMistakes,
-            moveText = sb.toString(), analysedMoves = analysed
+            moveText = sb.toString(), analysedMoves = analysed,
+            hadAdvantage = maxUserEval >= 200,
+            hadDisadvantage = minUserEval <= -200,
+            maxUserEval = if (maxUserEval == Int.MIN_VALUE) 0 else maxUserEval,
+            minUserEval = if (minUserEval == Int.MAX_VALUE) 0 else minUserEval
         )
     }
 
@@ -2335,6 +2363,9 @@ class MainActivity : Activity() {
         addCard(analyseLayout, "📊 All-Time Stats",
             "Ratings, trends, colour split, openings, streaks and insights from ALL your Chess.com games, first game to today.",
             "Open Stats") { showPage(Page.STATS) }
+        addCard(analyseLayout, "📊 Performance Comparison",
+            "Radar of Opening, Tactics, Ending, Advantage Conversion, Resourcefulness and Time Management from your analysed games, with estimated peer comparison and interpretation per aspect.",
+            "Open Performance Radar") { showPage(Page.PERFORMANCE) }
         // v8 duplicate audit: opening stats live only on the Stats page.
         // Opponent scouting is unique to Analyse and stays here.
         val allGames = parseStatGames(prefs.getString("stats_all_games_json", "") ?: "")
@@ -3349,7 +3380,11 @@ class MainActivity : Activity() {
         val endTime: Long, val timeClass: String, val userWhite: Boolean,
         val outcome: String, val accuracy: Int, val blunders: Int,
         val mistakes: Int, val userRating: Int,
-        val phaseLoss: Map<String, Int>, val phaseCount: Map<String, Int>
+        val phaseLoss: Map<String, Int>, val phaseCount: Map<String, Int>,
+        // v10 radar signals; defaults keep old cached batches readable.
+        val hadAdvantage: Boolean = false,
+        val hadDisadvantage: Boolean = false,
+        val detailedTypes: Map<String, Int> = emptyMap()
     )
 
     private fun pct(part: Int, total: Int): Int =
@@ -3419,6 +3454,10 @@ class MainActivity : Activity() {
                 val pl = JSONObject(); for ((k, v) in r.analysis.phaseLoss) pl.put(k, v)
                 val pc = JSONObject(); for ((k, v) in r.analysis.phaseCount) pc.put(k, v)
                 o.put("pl", pl); o.put("pc", pc)
+                o.put("adv", if (r.analysis.hadAdvantage) 1 else 0)
+                o.put("dis", if (r.analysis.hadDisadvantage) 1 else 0)
+                val dt = JSONObject(); for ((k, v) in r.analysis.detailedTypes) dt.put(k, v)
+                o.put("dt", dt)
                 arr.put(o)
             }
             prefs.edit()
@@ -3445,7 +3484,8 @@ class MainActivity : Activity() {
                 AnalysedStat(
                     o.optLong("t", 0), o.optString("c", ""), o.optInt("w", 1) == 1,
                     o.optString("o", "Draw"), o.optInt("a", 0), o.optInt("b", 0),
-                    o.optInt("m", 0), o.optInt("r", 0), mapOf("pl"), mapOf("pc"))
+                    o.optInt("m", 0), o.optInt("r", 0), mapOf("pl"), mapOf("pc"),
+                    o.optInt("adv", 0) == 1, o.optInt("dis", 0) == 1, mapOf("dt"))
             }.sortedBy { it.endTime }
         } catch (e: Exception) { emptyList() }
     }
@@ -3953,62 +3993,459 @@ class MainActivity : Activity() {
     }
 
 
+    // ---------- v10 Performance Comparison radar ----------
+
+    private data class AspectScore(
+        val name: String, val score: Int, val peer: Int,
+        val detail: String, val fix: String, val courseIndex: Int
+    )
+
+    private fun buildPerformance() {
+        if (!::performanceLayout.isInitialized) return
+        performanceLayout.removeAllViews()
+        val username = (prefs.getString("stats_analysed_user", "") ?: "")
+            .ifBlank { prefs.getString("chesscom_username", "") ?: "" }
+        val analysed = parseAnalysedStats(prefs.getString("stats_analysed_json", "") ?: "")
+        val ratings = parseRatingStats(prefs.getString("stats_ratings_json", "") ?: "")
+        val allGames = parseStatGames(prefs.getString("stats_all_games_json", "") ?: "")
+        if (analysed.isEmpty()) {
+            addCard(performanceLayout, "📊 Performance Comparison",
+                "No analysed games yet. Run Chess.com batch analysis (latest 100 games) and this page " +
+                    "builds your radar from real analysed data: Opening, Tactics, Ending, Advantage " +
+                    "Conversion, Resourcefulness and Time Management.\n\n" +
+                    "Peer comparison will be an ESTIMATE from your rating range, clearly labelled. " +
+                    "No fake peer data is claimed.",
+                "Analyse My Games") { showPage(Page.CHESSCOM) }
+            val mistakes = loadMistakes()
+            if (mistakes.isNotEmpty()) {
+                val byType = mistakes.groupBy { it.type }.entries.sortedByDescending { it.value.size }
+                addCard(performanceLayout, "Recorded Mistakes So Far",
+                    byType.joinToString("\n") { it.key + ": " + it.value.size } +
+                        "\n\nBatch analysis unlocks the full 6-aspect radar with percentages.")
+            }
+            return
+        }
+        // Rating used only to estimate the peer band.
+        val rapidRating = ratings.firstOrNull { it.label == "Rapid" && it.current > 0 }?.current ?: 0
+        val analysedRating = analysed.map { it.userRating }.filter { it > 0 }
+            .takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0
+        val latestRating = allGames.lastOrNull { it.userRating > 0 }?.userRating ?: 0
+        val rating = when {
+            rapidRating > 0 -> rapidRating
+            analysedRating > 0 -> analysedRating
+            latestRating > 0 -> latestRating
+            else -> 1200
+        }
+        val ratingLow = (rating / 100) * 100
+        val ratingHigh = ratingLow + 100
+        fun peerBase(offset: Int): Int =
+            (35 + (rating - 800) / 25 + offset).coerceIn(30, 88)
+        fun phaseScore(phase: String): Pair<Int, String> {
+            var loss = 0; var count = 0
+            for (a in analysed) {
+                loss += a.phaseLoss[phase] ?: 0
+                count += a.phaseCount[phase] ?: 0
+            }
+            if (count == 0) return 50 to "No $phase moves in analysed data yet; score is a neutral placeholder."
+            val avg = loss / count
+            return (100 - avg / 4).coerceIn(5, 98) to
+                "Average loss ${avg}cp/move over $count analysed $phase moves in ${analysed.size} games."
+        }
+        val avgAcc = analysed.sumOf { it.accuracy } / analysed.size
+        val blPer = analysed.sumOf { it.blunders }.toDouble() / analysed.size
+        val miPer = analysed.sumOf { it.mistakes }.toDouble() / analysed.size
+        val tacticsScore = (100 - blPer * 16 - miPer * 7).toInt().coerceIn(5, 98)
+        val missedTactics = analysed.sumOf { it.detailedTypes["Missed tactic"] ?: 0 }
+        val hanging = analysed.sumOf { it.detailedTypes["Hanging piece"] ?: 0 }
+        val advGames = analysed.filter { it.hadAdvantage }
+        val disGames = analysed.filter { it.hadDisadvantage }
+        val wins = analysed.count { it.outcome == "Won" }
+        val draws = analysed.count { it.outcome == "Draw" }
+        val conversionScore: Int
+        val conversionDetail: String
+        if (advGames.isNotEmpty()) {
+            val converted = advGames.count { it.outcome == "Won" }
+            conversionScore = pct(converted, advGames.size).coerceIn(5, 98)
+            conversionDetail = "Won $converted of ${advGames.size} games where you reached a clear " +
+                "advantage (+200cp or more in engine analysis)."
+        } else {
+            conversionScore = scorePct(wins, analysed.size - wins - draws, draws).coerceIn(5, 98)
+            conversionDetail = "No clear-advantage games recorded in this batch yet (older batches " +
+                "before v10 have no advantage signal). Score uses overall analysed score % as fallback. " +
+                "Re-run batch analysis for exact conversion data."
+        }
+        val resourceScore: Int
+        val resourceDetail: String
+        if (disGames.isNotEmpty()) {
+            val saved = disGames.count { it.outcome != "Lost" }
+            resourceScore = pct(saved, disGames.size).coerceIn(5, 98)
+            resourceDetail = "Saved $saved of ${disGames.size} games where you were clearly worse " +
+                "(-200cp or less): win or draw instead of loss."
+        } else {
+            resourceScore = pct(wins + draws, analysed.size).coerceIn(5, 98)
+            resourceDetail = "No clearly-worse games recorded in this batch yet (older batches " +
+                "before v10 have no disadvantage signal). Score uses unbeaten % as fallback. " +
+                "Re-run batch analysis for exact resourcefulness data."
+        }
+        val fast = analysed.filter { it.timeClass == "bullet" || it.timeClass == "blitz" }
+        val slow = analysed.filter { it.timeClass == "rapid" || it.timeClass == "daily" }
+        val timeScore: Int
+        val timeDetail: String
+        if (fast.size >= 3 && slow.size >= 3) {
+            val fastAcc = fast.sumOf { it.accuracy } / fast.size
+            val slowAcc = slow.sumOf { it.accuracy } / slow.size
+            val fastBl = fast.sumOf { it.blunders }.toDouble() / fast.size
+            timeScore = (fastAcc - fastBl * 6 + (fastAcc - slowAcc)).toInt().coerceIn(5, 98)
+            timeDetail = "Fast formats (${fast.size} blitz/bullet): accuracy $fastAcc%, " +
+                "${(fastBl * 10).toInt() / 10.0} blunders/game. Slow formats (${slow.size} rapid/daily): " +
+                "accuracy $slowAcc%. Small gap = good time management."
+        } else if (fast.size >= 3) {
+            val fastAcc = fast.sumOf { it.accuracy } / fast.size
+            val fastBl = fast.sumOf { it.blunders }.toDouble() / fast.size
+            timeScore = (fastAcc - fastBl * 6).toInt().coerceIn(5, 98)
+            timeDetail = "Based on ${fast.size} fast games: accuracy $fastAcc%, " +
+                "${(fastBl * 10).toInt() / 10.0} blunders/game. Play rapid games for a fast-vs-slow comparison."
+        } else if (slow.isNotEmpty()) {
+            val slowAcc = slow.sumOf { it.accuracy } / slow.size
+            val slowBl = slow.sumOf { it.blunders }.toDouble() / slow.size
+            timeScore = (slowAcc - slowBl * 4).toInt().coerceIn(5, 98)
+            timeDetail = "Based on ${slow.size} slow games: accuracy $slowAcc%, " +
+                "${(slowBl * 10).toInt() / 10.0} blunders/game. No fast-format sample yet."
+        } else {
+            timeScore = (avgAcc - blPer * 6).toInt().coerceIn(5, 98)
+            timeDetail = "Time class not recorded for these games. Score uses overall accuracy " +
+                "$avgAcc% minus blunder penalty. Re-run batch analysis for exact time data."
+        }
+        val (openingScore, openingDetail) = phaseScore("Opening")
+        val (endingScore, endingDetail) = phaseScore("Endgame")
+        val aspects = listOf(
+            AspectScore("Opening", openingScore, peerBase(2), openingDetail,
+                "Develop, castle, connect rooks, one opening system deeply.", 8),
+            AspectScore("Tactics", tacticsScore, peerBase(0),
+                "${(blPer * 10).toInt() / 10.0} blunders and ${(miPer * 10).toInt() / 10.0} mistakes per game" +
+                    (if (missedTactics + hanging > 0)
+                        "; missed tactics $missedTactics, hanging pieces $hanging in analysed games." else "."),
+                "Checks-captures-threats scan every move; train mistake puzzles daily.", 1),
+            AspectScore("Ending", endingScore, peerBase(-3), endingDetail,
+                "Lucena, Philidor, opposition and active rook until automatic.", 12),
+            AspectScore("Advantage Conversion", conversionScore, peerBase(-1), conversionDetail,
+                "Trade queens when ahead, restrict counterplay, convert with technique.", 10),
+            AspectScore("Resourcefulness", resourceScore, peerBase(-4), resourceDetail,
+                "When worse: create threats, keep pieces, fight for fortress and perpetual check.", 13),
+            AspectScore("Time Management", timeScore, peerBase(-2), timeDetail,
+                "Spend time on critical moves, move fast in known positions, blunder-check before flagging.", 4)
+        )
+        val weakest = aspects.minByOrNull { it.score - it.peer }
+        addChartCard(performanceLayout, "📊 Performance Comparison",
+            "Rating range: $ratingLow-$ratingHigh" +
+                (if (username.isNotBlank()) "   @$username" else "") +
+                "\nBased on ${analysed.size} analysed games. Blue/green = you. Grey = peers (ESTIMATE " +
+                "from rating range, not measured peer games).\n" +
+                aspects.joinToString("\n") {
+                    it.name + ": " + it.score + "%  (peer estimate " + it.peer + "%)" +
+                        (if (it == weakest) "   ← TRAIN FIRST" else "")
+                },
+            RadarView(this, aspects.map { it.score }, aspects.map { it.peer }), 330)
+        addCard(performanceLayout, "Interpretation",
+            (if (username.isNotBlank()) "@$username performance from analysed games. " else "") +
+                "Average accuracy $avgAcc% over ${analysed.size} games. " +
+                (weakest?.let {
+                    "Biggest gap vs peer estimate: ${it.name} (${it.score}% vs ${it.peer}%). " +
+                        "Fix: ${it.fix}"
+                } ?: ""))
+        for (a in aspects) {
+            val verdict = when {
+                a.score >= a.peer + 8 -> "✔ Ahead of peer estimate"
+                a.score >= a.peer - 7 -> "≈ Around peer estimate"
+                else -> "✖ Behind peer estimate: train this"
+            }
+            val course = Content.courses.getOrNull(a.courseIndex)
+            addCard(performanceLayout, a.name + ": " + a.score + "%",
+                verdict + " (peer estimate " + a.peer + "%)\n" + a.detail +
+                    "\nFix: " + a.fix +
+                    (course?.let { "\nLinked study: " + it.title } ?: ""),
+                "Review: Train This Aspect") {
+                if (puzzlesUnlocked()) startPuzzle(PuzzleKind.NORMAL)
+                else showPage(Page.ANALYSE)
+            }
+            if (course != null) {
+                val linkRow = LinearLayout(this); linkRow.orientation = LinearLayout.HORIZONTAL
+                linkRow.addView(actionButton("Open Linked Lesson: " + course.title) {
+                    openLesson(a.courseIndex, 0, course.lessons[0])
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                performanceLayout.addView(linkRow)
+            }
+        }
+        addCard(performanceLayout, "How Scores Are Calculated",
+            "Opening/Ending: 100 minus average centipawn loss per move divided by 4.\n" +
+                "Tactics: 100 minus blunder and mistake penalties per game.\n" +
+                "Advantage Conversion: win % after reaching +200cp.\n" +
+                "Resourcefulness: saved % after reaching -200cp.\n" +
+                "Time Management: fast-format accuracy and blunders vs slow formats.\n" +
+                "Peer % is an estimate from rating range only. Re-run batch analysis after training: " +
+                "your shape must grow, especially the weakest aspect.")
+    }
+
+
     // ---------- Courses ----------
+
+    // ---------- v10 Studies / Training Library ----------
+
+    private fun courseCategory(course: Course): String = when (course.title) {
+        "Famous Openings", "Openings II" -> "Openings"
+        "Tactics Mastery", "Middlegame Plans" -> "Middlegame"
+        "Endgames", "Endgames II" -> "Endgames"
+        "Strategy", "Positional Play" -> "Positional"
+        "Famous Games", "Famous Players Tactics", "Master Games II" -> "Master Games"
+        else -> "Other"
+    }
+
+    private data class MyStudy(
+        val title: String, val fen: String, val bestUci: String, val type: String
+    )
+
+    private fun loadMyStudies(): MutableList<MyStudy> {
+        val raw = prefs.getString("my_studies", "") ?: ""
+        if (raw.isEmpty()) return mutableListOf()
+        return raw.lines().filter { it.isNotBlank() }.mapNotNull { line ->
+            val p = line.split("|")
+            if (p.size < 4) null else MyStudy(p[0], p[1], p[2], p[3])
+        }.toMutableList()
+    }
+
+    private fun saveMyStudies(list: List<MyStudy>) {
+        val raw = list.takeLast(60).joinToString("\n") {
+            listOf(it.title, it.fen, it.bestUci, it.type).joinToString("|")
+        }
+        prefs.edit().putString("my_studies", raw).apply()
+    }
 
     private fun buildCourses() {
         coursesLayout.removeAllViews()
         val done = prefs.getStringSet("lessons_done", emptySet()) ?: emptySet()
-        var total = 0
-        Content.courses.forEach { total += it.lessons.size }
+        val bookmarks = (prefs.getStringSet("bookmarked_courses", emptySet()) ?: emptySet()).toMutableSet()
+        val total = totalLessons()
         val completed = done.size
+        val categories = listOf("All", "Openings", "Middlegame", "Endgames",
+            "Positional", "Master Games", "Other", "Bookmarked", "My Studies")
+        fun lessonCount(cat: String): Int = when (cat) {
+            "All" -> total
+            "Bookmarked" -> Content.courses.filter { it.title in bookmarks }.sumOf { it.lessons.size }
+            "My Studies" -> loadMyStudies().size
+            else -> Content.courses.filter { courseCategory(it) == cat }.sumOf { it.lessons.size }
+        }
         val intro = label(
-            "Free grandmaster courses. Progress: $completed / $total lessons.  " + barText(completed, total) + "\n" +
-                "Tap a lesson: it opens on its own page with clear sections. Read, then play the move on the board.\n" +
-                "For theory chapters, open Techniques & Knowledge from Train.",
+            "TRAINING LIBRARY\n" +
+                "Structured studies grouped by opening, middlegame, endgame, positional play, " +
+                "master games and more. Bookmark any course to find it later under Bookmarked.\n" +
+                Content.courses.size + " courses • " + total + " lessons • " +
+                Knowledge.chapters.size + " knowledge chapters\n" +
+                "Progress: $completed / $total lessons.  " + barText(completed, total),
             14f, Color.parseColor("#F3F6FB")
         )
         intro.setPadding(0, 0, 0, dp(10))
         coursesLayout.addView(intro)
-        // v9: Techniques entry lives only in Learn (removed from Train).
+        // Search modules by title or description
+        val searchEdit = editBox("Search modules by title or description...", studySearch, 1)
+        coursesLayout.addView(searchEdit)
+        val searchRow = LinearLayout(this); searchRow.orientation = LinearLayout.HORIZONTAL
+        searchRow.setPadding(0, dp(8), 0, dp(4))
+        searchRow.addView(actionButton("🔎 Search Studies", true) {
+            studySearch = searchEdit.text.toString().trim()
+            buildCourses(); scrollToTop()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+        searchRow.addView(actionButton("Clear") {
+            studySearch = ""; studyCategory = "All"
+            buildCourses(); scrollToTop()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        coursesLayout.addView(searchRow)
+        // Category jump-to chips with counts (two per row)
+        val jumpTitle = label("JUMP TO", 12f, Color.parseColor("#6EE7B7"), true)
+        jumpTitle.setPadding(0, dp(8), 0, dp(6)); coursesLayout.addView(jumpTitle)
+        var chipRow: LinearLayout? = null
+        categories.forEachIndexed { i, cat ->
+            if (i % 2 == 0) {
+                chipRow = LinearLayout(this); chipRow!!.orientation = LinearLayout.HORIZONTAL
+                chipRow!!.setPadding(0, 0, 0, dp(6)); coursesLayout.addView(chipRow)
+            }
+            val active = studyCategory == cat
+            val chip = actionButton(
+                (if (active) "● " else "") + cat + "  " + lessonCount(cat), active) {
+                studyCategory = cat
+                buildCourses(); scrollToTop()
+            }
+            chip.textSize = 13f
+            chipRow!!.addView(chip,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        // Themed practices: one theme per day, filtered lessons
+        addCard(coursesLayout, "🎯 Themed Practices",
+            "Pick one theme today. Lessons matching the theme are filtered below. " +
+                "Play every lesson move on the board: reading alone teaches half.")
+        val themes = listOf("Fork", "Pin", "Lucena", "Sacrifice", "Restriction",
+            "Calculation", "Opening", "Endgame")
+        var themeRow: LinearLayout? = null
+        themes.forEachIndexed { i, theme ->
+            if (i % 2 == 0) {
+                themeRow = LinearLayout(this); themeRow!!.orientation = LinearLayout.HORIZONTAL
+                themeRow!!.setPadding(0, 0, 0, dp(6)); coursesLayout.addView(themeRow)
+            }
+            val tb = actionButton(theme + " Practice") {
+                studySearch = theme; studyCategory = "All"
+                buildCourses(); scrollToTop()
+            }
+            tb.textSize = 13f
+            themeRow!!.addView(tb,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        // Techniques entry lives only in Learn.
         addCard(coursesLayout, "♜ Techniques & Knowledge",
-            "Grandmaster course chapters, readable inside the app. Knowledge only - puzzles are in Train.",
+            Knowledge.chapters.size.toString() + " grandmaster chapters, readable inside the app. " +
+                "Knowledge only - puzzles are in Train.",
             "Read Techniques") { buildTechniques(); showPage(Page.TECHNIQUES) }
+        // My Studies view
+        if (studyCategory == "My Studies") {
+            val studies = loadMyStudies()
+            addCard(coursesLayout, "📓 My Studies",
+                if (studies.isEmpty())
+                    "No saved studies yet. Save your own mistake positions as a study and replay them " +
+                        "as long puzzles with lessons."
+                else studies.size.toString() + " saved mistake positions. Tap one to replay it " +
+                        "as a long puzzle: find best moves, then read the lesson.",
+                "Save My Mistakes As Study") {
+                    val mistakes = loadMistakes().sortedByDescending { it.cpLoss }.take(20)
+                    if (mistakes.isEmpty()) {
+                        setStatus("No recorded mistakes yet. Analyse a game first, then save your study.")
+                    } else {
+                        val existing = loadMyStudies()
+                        var added = 0
+                        for (m in mistakes) {
+                            val title = m.type + " mistake (" + m.cpLoss + "cp)"
+                            if (existing.none { it.fen == m.fen && it.bestUci == m.bestUci }) {
+                                existing.add(MyStudy(title, m.fen, m.bestUci, m.type)); added++
+                            }
+                        }
+                        saveMyStudies(existing)
+                        setStatus("Saved $added new study positions. Total my studies: ${existing.size}.")
+                        buildCourses(); scrollToTop()
+                    }
+                }
+            studies.forEachIndexed { i, st ->
+                val b = actionButton((i + 1).toString() + ". " + st.title + "  •  " + st.type) {
+                    if (!puzzlesUnlocked()) {
+                        showPuzzleLocked()
+                    } else {
+                        loadPuzzle(Puzzle(
+                            "My Study: " + st.title, st.fen, st.bestUci, st.type,
+                            "From your own game. Find the best move, then keep finding best moves after each reply.",
+                            "This position came from your recorded mistake. Train it until the pattern is instant.",
+                            rating = 1700, targetMoves = 6), true,
+                            "My study position. Long puzzle with lesson at the end.")
+                        showPage(Page.PUZZLES)
+                    }
+                }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.bottomMargin = dp(6); b.layoutParams = lp
+                b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                coursesLayout.addView(b)
+            }
+            if (studies.isNotEmpty()) {
+                addCard(coursesLayout, "Clear My Studies",
+                    "Remove all saved study positions. Recorded mistakes and puzzles are not deleted.",
+                    "Clear All My Studies") {
+                        saveMyStudies(emptyList())
+                        setStatus("My studies cleared.")
+                        buildCourses(); scrollToTop()
+                    }
+            }
+            return
+        }
+        // Course list, grouped/filtered/searched
+        val query = studySearch.lowercase()
+        fun lessonMatches(course: Course, lesson: Lesson): Boolean {
+            if (query.isBlank()) return true
+            val hay = (course.title + " " + course.subtitle + " " + course.overview + " " +
+                lesson.title + " " + lesson.text + " " + lesson.overview + " " +
+                lesson.keyIdeas + " " + lesson.example).lowercase()
+            return query.split(" ").filter { it.isNotBlank() }.all { it in hay }
+        }
+        var shownCourses = 0
+        var shownLessons = 0
         Content.courses.forEachIndexed { ci, course ->
+            val cat = courseCategory(course)
+            val inCategory = when (studyCategory) {
+                "All" -> true
+                "Bookmarked" -> course.title in bookmarks
+                else -> cat == studyCategory
+            }
+            if (!inCategory) return@forEachIndexed
+            val matching = course.lessons.indices.filter { lessonMatches(course, course.lessons[it]) }
+            if (matching.isEmpty()) return@forEachIndexed
+            shownCourses++; shownLessons += matching.size
             val headerBox = LinearLayout(this)
             headerBox.orientation = LinearLayout.VERTICAL
             headerBox.background = glass(Color.parseColor("#10233B"), Color.parseColor("#2A4E73"), 14f)
             headerBox.setPadding(dp(12), dp(10), dp(12), dp(10))
             val headerLp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            headerLp.topMargin = dp(12)
-            headerLp.bottomMargin = dp(8)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            headerLp.topMargin = dp(12); headerLp.bottomMargin = dp(8)
             headerBox.layoutParams = headerLp
             val doneInCourse = course.lessons.indices.count { "$ci-$it" in done }
-            val title = label(
-                course.title + "   ($doneInCourse/${course.lessons.size})",
-                17f, Color.parseColor("#E3B341"), true
-            )
-            headerBox.addView(title)
-            val sub = label(course.subtitle + "\nTap for course overview", 12f, Color.parseColor("#6EE7B7"))
-            sub.setPadding(0, dp(3), 0, 0)
-            headerBox.addView(sub)
+            val bookmarked = course.title in bookmarks
+            headerBox.addView(label(
+                (if (bookmarked) "🔖 " else "") + course.title +
+                    "   ($doneInCourse/${course.lessons.size})",
+                17f, Color.parseColor("#E3B341"), true))
+            val sub = label(cat + " • " + course.subtitle + "\nTap header for course overview",
+                12f, Color.parseColor("#6EE7B7"))
+            sub.setPadding(0, dp(3), 0, dp(6)); headerBox.addView(sub)
+            val bmBtn = actionButton(
+                if (bookmarked) "🔖 Bookmarked (tap to remove)" else "Bookmark This Course") {
+                if (bookmarked) bookmarks.remove(course.title) else bookmarks.add(course.title)
+                prefs.edit().putStringSet("bookmarked_courses", bookmarks).apply()
+                setStatus(if (bookmarked) "Bookmark removed: " + course.title
+                    else "Bookmarked: " + course.title + ". Find it under Bookmarked.")
+                buildCourses()
+            }
+            bmBtn.textSize = 13f
+            headerBox.addView(bmBtn)
             headerBox.setOnClickListener { showCoursePopup(ci, course) }
             coursesLayout.addView(headerBox)
-            course.lessons.forEachIndexed { li, lesson ->
+            for (li in matching) {
+                val lesson = course.lessons[li]
                 val key = "$ci-$li"
                 val mark = if (key in done) "DONE  " else ""
                 val b = actionButton(mark + lesson.title) { openLesson(ci, li, lesson) }
                 val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                lp.bottomMargin = dp(6)
-                b.layoutParams = lp
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.bottomMargin = dp(6); b.layoutParams = lp
                 b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 coursesLayout.addView(b)
             }
         }
+        if (shownCourses == 0) {
+            addCard(coursesLayout, "No Studies Found",
+                when {
+                    studyCategory == "Bookmarked" ->
+                        "No bookmarked courses yet. Tap Bookmark This Course on any course header."
+                    query.isNotBlank() ->
+                        "No modules match \"$studySearch\". Try fork, Lucena, French, restriction or endgame."
+                    else -> "No courses in this group yet."
+                },
+                "Show All Studies") {
+                    studySearch = ""; studyCategory = "All"
+                    buildCourses(); scrollToTop()
+                }
+        } else if (query.isNotBlank() || studyCategory != "All") {
+            val note = label("Showing $shownLessons lesson(s) in $shownCourses course(s)" +
+                (if (query.isNotBlank()) " matching \"$studySearch\"" else "") +
+                (if (studyCategory != "All") " • " + studyCategory else "") + ".",
+                13f, Color.parseColor("#E3B341"))
+            note.setPadding(0, dp(8), 0, 0); coursesLayout.addView(note)
+        }
     }
+
 
     private fun showCoursePopup(courseIndex: Int, course: Course) {
         val done = prefs.getStringSet("lessons_done", emptySet()) ?: emptySet()
@@ -4143,6 +4580,82 @@ class MainActivity : Activity() {
 
     // ---------- Custom views ----------
 
+
+    // v10: 6-aspect performance radar. User = emerald/gold, peers = grey estimate.
+    inner class RadarView(
+        context: Context,
+        private val userScores: List<Int>,
+        private val peerScores: List<Int>
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val labels = listOf("Opening", "Tactics", "Ending",
+            "Adv. Cap.", "Resourceful.", "Time Mgmt.")
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = minOf(width, height) * 0.30f
+            fun point(index: Int, pct: Int): Pair<Float, Float> {
+                val angle = Math.toRadians(-90.0 + index * 60.0)
+                val r = radius * pct.coerceIn(0, 100) / 100f
+                return (cx + r * kotlin.math.cos(angle)).toFloat() to
+                    (cy + r * kotlin.math.sin(angle)).toFloat()
+            }
+            fun polygon(scores: List<Int>, fillColor: Int, strokeColor: Int, strokeWidth: Float) {
+                if (scores.size < 6) return
+                val path = android.graphics.Path()
+                for (i in 0 until 6) {
+                    val (x, y) = point(i, scores[i])
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                if (fillColor != 0) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = fillColor
+                    canvas.drawPath(path, paint)
+                }
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = strokeWidth
+                paint.color = strokeColor
+                canvas.drawPath(path, paint)
+            }
+            // Grid rings 25/50/75/100 and axes
+            for (ring in listOf(25, 50, 75, 100)) {
+                polygon(List(6) { ring }, 0, Color.parseColor("#3A5A7D"), 1.5f)
+            }
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f
+            paint.color = Color.parseColor("#3A5A7D")
+            for (i in 0 until 6) {
+                val (x, y) = point(i, 100)
+                canvas.drawLine(cx, cy, x, y, paint)
+            }
+            // Peer estimate first (grey), then user (emerald fill, gold edge)
+            polygon(peerScores, Color.argb(70, 160, 175, 195),
+                Color.parseColor("#A8B8CC"), 2.5f)
+            polygon(userScores, Color.argb(120, 16, 185, 129),
+                Color.parseColor("#E3B341"), 3.5f)
+            // User dots + labels
+            paint.style = Paint.Style.FILL
+            for (i in 0 until 6) {
+                val (x, y) = point(i, userScores.getOrElse(i) { 0 })
+                paint.color = Color.parseColor("#E3B341")
+                canvas.drawCircle(x, y, 6f, paint)
+                val (lx, ly) = point(i, 118)
+                paint.color = Color.parseColor("#F3F6FB")
+                paint.textSize = 28f
+                paint.typeface = Typeface.DEFAULT_BOLD
+                paint.textAlign = Paint.Align.CENTER
+                canvas.drawText(labels[i], lx, ly + 10f, paint)
+                paint.textSize = 26f
+                paint.color = Color.parseColor("#6EE7B7")
+                canvas.drawText((userScores.getOrElse(i) { 0 }).toString() + "%",
+                    lx, ly + 38f, paint)
+            }
+            paint.textAlign = Paint.Align.LEFT
+        }
+    }
 
     inner class DonutView(context: Context, private val wins: Int, private val losses: Int, private val draws: Int) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
