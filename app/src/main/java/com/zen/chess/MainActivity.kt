@@ -215,12 +215,30 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
+    // v9 glass: translucent gradient fill + soft translucent stroke over the
+    // gradient backdrop = layered glass look (Android Views alpha, no blur API).
+    // Alpha stays high enough for text readability.
     private fun glass(fill: Int, stroke: Int, radius: Float = 18f): GradientDrawable {
-        val d = GradientDrawable()
+        fun withAlpha(c: Int, a: Int) = Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
+        val d = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(withAlpha(fill, 205), withAlpha(fill, 165), withAlpha(fill, 190))
+        )
         d.shape = GradientDrawable.RECTANGLE
         d.cornerRadius = dp(radius.toInt()).toFloat()
-        d.setColor(fill)
-        d.setStroke(dp(1), stroke)
+        d.setStroke(dp(1), withAlpha(stroke, 190))
+        return d
+    }
+
+    private fun backdrop(): GradientDrawable {
+        val d = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Color.parseColor("#07111F"), Color.parseColor("#0A2A2E"),
+                Color.parseColor("#0B1F3A"), Color.parseColor("#1A2A12")
+            )
+        )
+        d.shape = GradientDrawable.RECTANGLE
         return d
     }
 
@@ -264,7 +282,7 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.parseColor("#07111F"))
+        root.background = backdrop()
         root.setPadding(dp(12), dp(10), dp(12), dp(12))
 
         val header = LinearLayout(this)
@@ -284,9 +302,12 @@ class MainActivity : Activity() {
         root.addView(headerLine)
 
         // v6: modern coach layout. Bottom navigation is added after the scroll area below.
+        // v9 unique pages: each bottom-nav page has ONE purpose and its own
+        // options. Home=coach info, Train=puzzles only, Learn=courses only,
+        // Play=game only, Analyse=review/batch/stats entry, Profile=record only.
         val navItems = listOf(
-            Page.HOME to "⌂\nHome", Page.TRAIN to "♟\nTrain", Page.PLAY to "♞\nPlay",
-            Page.ANALYSE to "★\nAnalyse", Page.PROFILE to "♔\nProfile"
+            Page.HOME to "⌂\nHome", Page.TRAIN to "♟\nTrain", Page.LEARN to "♝\nLearn",
+            Page.PLAY to "♞\nPlay", Page.ANALYSE to "★\nAnalyse", Page.PROFILE to "♔\nProfile"
         )
         val bottomNav = LinearLayout(this)
         bottomNav.orientation = LinearLayout.HORIZONTAL
@@ -294,7 +315,7 @@ class MainActivity : Activity() {
         bottomNav.setPadding(dp(6), dp(6), dp(6), dp(8))
         for ((pg, text) in navItems) {
             val b = actionButton(text) { showPage(pg) }
-            b.textSize = 12f
+            b.textSize = 11f
             b.setPadding(dp(2), dp(8), dp(2), dp(8))
             navButtons[pg] = b
             bottomNav.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -419,7 +440,9 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         reviewPanel.addView(importButtons)
         reviewDetailView = label(
-            "After analysis, replay the game move by move: Prev / Next under the board, " +
+            "SELECT A GAME FIRST: tap Analyse Game for your finished game, or Import PGN / Import FEN. " +
+                "After analysis this page automatically opens the full review: board, tappable move list and replay. " +
+                "After analysis, replay the game move by move: Prev / Next under the board, " +
                 "symbol on the played piece (Brilliant !!, Excellent !, Best ★, Good ✓, " +
                 "Inaccuracy ?!, Mistake ?, Blunder ??), teal arrow shows the best move, " +
                 "and 10-Step Plan shows the engine line up to 10 moves ahead.",
@@ -558,7 +581,7 @@ class MainActivity : Activity() {
         scrollView.addView(root)
         val outer = LinearLayout(this)
         outer.orientation = LinearLayout.VERTICAL
-        outer.setBackgroundColor(Color.parseColor("#07111F"))
+        outer.background = backdrop()
         outer.addView(scrollView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         pendingBottomNav?.let { outer.addView(it) }
@@ -598,8 +621,12 @@ class MainActivity : Activity() {
     // ---------- v4 separate pages ----------
     private fun showPage(pg: Page) {
         page = pg
-        val boardPages = setOf(Page.PLAY, Page.LESSON, Page.PUZZLES, Page.REVIEW)
-        boardSection.visibility = if (pg in boardPages) View.VISIBLE else View.GONE
+        // v9: Analyse/Review before analysis shows clear game selection only -
+        // no confusing new-game board. Board appears on Review only when a
+        // finished analysis replay is active.
+        val boardPages = setOf(Page.PLAY, Page.LESSON, Page.PUZZLES)
+        boardSection.visibility = if (pg in boardPages ||
+            (pg == Page.REVIEW && reviewReplayActive)) View.VISIBLE else View.GONE
         controlsSection.visibility = if (pg == Page.PLAY) View.VISIBLE else View.GONE
         homePanel.visibility = if (pg == Page.HOME) View.VISIBLE else View.GONE
         playPanel.visibility = if (pg == Page.PLAY) View.VISIBLE else View.GONE
@@ -614,24 +641,25 @@ class MainActivity : Activity() {
         trainPanel.visibility = if (pg == Page.TRAIN) View.VISIBLE else View.GONE
         analysePanel.visibility = if (pg == Page.ANALYSE) View.VISIBLE else View.GONE
         val (title, help) = when (pg) {
-            Page.HOME -> "⌂ Home" to "Your chess coach. Train your weakness, play a bot, or analyse your games."
-            Page.TRAIN -> "♟ Train" to "Puzzle trainer, blunder preventer, endgames, puzzle rush and courses. Tap a card and play the moves on the board."
+            Page.HOME -> "⌂ Home: Coach Summary" to "Information only. Every action lives on its own page below."
+            Page.TRAIN -> "♟ Train: Puzzles Only" to "Long puzzles from your own games only. Courses live in Learn, games in Play, analysis in Analyse."
             Page.ANALYSE -> "★ Analyse" to "Game review, Chess.com batch analysis, all-time stats, openings, opponent scouting and your AI coach summary."
             Page.PLAY -> "♞ Play" to "Play vs AI or 2 players. Hint = best move. Undo takes back the AI move so you can play it yourself."
-            Page.LEARN -> "♝ Learn: Courses" to "Tap a lesson. Read it on its own page, then play the move on the board."
+            Page.LEARN -> "♝ Learn: Courses Only" to "Courses, lessons and techniques only. No puzzles, no games, no analysis here."
             Page.LESSON -> "♝ Lesson" to "Read each section, then play the lesson move on the board above."
             Page.TECHNIQUES -> "♜ Techniques & Knowledge" to "Grandmaster course chapters, clear and readable. Tap a chapter."
             Page.PUZZLES -> "♟ Puzzles" to "First from your own mistakes, then your weakest type. Find the best move."
-            Page.REVIEW -> "★ Game Review" to "Analyse a game move by move: symbols, best move arrow, explanation, 10-step plan."
+            Page.REVIEW -> "★ Game Review: Select A Game" to "Select a game below: analyse your finished game, import PGN/FEN, or pick a Chess.com game in Analyse. The board appears only after analysis, with the full move list and replay."
             Page.CHESSCOM -> "♚ Chess.com Batch Analysis" to "Username only, no password. All latest games analysed automatically."
             Page.STATS -> "📊 All-Time Stats" to "Better than Chess.com stats: ratings, trends, colour, openings, streaks and insights from ALL your games."
-            Page.PROFILE -> "♔ Profile & Progress" to "Your record, lessons, puzzles, mistakes and weakest area."
+            Page.PROFILE -> "♔ Profile: Record Only" to "Your record and progress only. No actions are duplicated here."
         }
         pageTitleView.text = title
         pageHelpView.text = help
         for ((navPage, btn) in navButtons) {
             val active = navPage == pg ||
-                (navPage == Page.TRAIN && pg in setOf(Page.LEARN, Page.LESSON, Page.TECHNIQUES, Page.PUZZLES)) ||
+                (navPage == Page.TRAIN && pg == Page.PUZZLES) ||
+                (navPage == Page.LEARN && pg in setOf(Page.LESSON, Page.TECHNIQUES)) ||
                 (navPage == Page.ANALYSE && pg in setOf(Page.REVIEW, Page.CHESSCOM, Page.STATS))
             btn.background = if (active) {
                 val d = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
@@ -1488,8 +1516,12 @@ class MainActivity : Activity() {
                 reviewView.text = header + a.moveText
                 reviewEntries = a.entries
                 buildReviewMoveList()
+                // v9: one game analysis finished -> automatically open the
+                // full game review page (board + move list + replay).
+                showPage(Page.REVIEW)
                 refresh()
                 if (a.entries.isNotEmpty()) showReviewReplay(0)
+                setStatus("✔ Analysis complete. Full game review open: ${a.entries.size} moves, tap any move in the list.")
             }
         }
     }
@@ -1696,6 +1728,8 @@ class MainActivity : Activity() {
         reviewIndex = index
         val e = reviewEntries[reviewIndex]
         reviewReplayActive = true
+        if (::boardSection.isInitialized && page == Page.REVIEW)
+            boardSection.visibility = View.VISIBLE
         if (::replayRow.isInitialized) replayRow.visibility = View.VISIBLE
         if (::replayAutoRow.isInitialized) replayAutoRow.visibility = View.VISIBLE
         mode = Mode.PLAY
@@ -1722,6 +1756,8 @@ class MainActivity : Activity() {
 
     private fun exitReviewReplay() {
         clearReviewReplay()
+        if (::boardSection.isInitialized && page == Page.REVIEW)
+            boardSection.visibility = View.GONE
         displayState = gameState
         lastMove = historyMoves.lastOrNull()
         hintMove = null
@@ -1864,12 +1900,14 @@ class MainActivity : Activity() {
         puzzleFromMistake = fromMistake
         puzzleStage = 0
         puzzlePlayedSans.clear()
-        // v8: long puzzles. Own-mistake puzzles: 4-5 best moves in a row.
-        // Rush stays shorter (timed). Mate/stalemate ends a puzzle early.
+        // v9: LONG effective puzzles. Own-game mistake/spot puzzles are
+        // 6-10 USER moves (12-20 plies) where the position allows it.
+        // Rush is timed so it stays shorter. Forced mate / no legal reply
+        // ends a puzzle early and the end lesson explains why.
         puzzleTargetMoves = when {
-            puzzleKind == PuzzleKind.RUSH -> 2
-            fromMistake -> maxOf(pz.targetMoves, 4)
-            else -> pz.targetMoves
+            puzzleKind == PuzzleKind.RUSH -> 3
+            fromMistake -> pz.targetMoves.coerceIn(6, 10)
+            else -> maxOf(pz.targetMoves, 6)
         }
         puzzleRating = pz.rating
         puzzleBusy = false
@@ -1884,10 +1922,13 @@ class MainActivity : Activity() {
             val left = ((rushEndAt - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
             "\n⏱ Puzzle Rush: score $rushScore, about ${left}s left. Solve fast!"
         } else ""
-        puzzleView.text = "⭐ SUPER IMPORTANT PUZZLE  •  Rating ~" + puzzleRating +
-            "\nLong puzzle: find " + puzzleTargetMoves + " best moves in a row. " +
-            "Only near-best moves are accepted (within 30cp). Opponent replies after each of your moves." +
-            "\nProgress: move 1 of " + puzzleTargetMoves +
+        puzzleView.text = "⭐ SUPER IMPORTANT LONG PUZZLE  •  Rating ~" + puzzleRating +
+            "\nAspect: " + puzzleAspect(pz) +
+            "\nFind " + puzzleTargetMoves + " best moves in a row (" +
+            (puzzleTargetMoves * 2 - 1) + "-" + (puzzleTargetMoves * 2) + " plies with opponent replies). " +
+            "Only near-best moves are accepted (within 25cp). Opponent plays its best reply after each of your moves." +
+            "\n" + puzzleProgressText(0) +
+            "\nCheckpoints at moves 2, 4 and 6: pause, re-scan checks/captures/threats, then continue." +
             "\n\n" + pz.title + "\nType: " + pz.type +
             (if (fromMistake) "\nFrom your own game — this exact mistake cost you. Fix it now." else "") +
             (if (note.isNotEmpty()) "\n" + note else "") +
@@ -1930,7 +1971,7 @@ class MainActivity : Activity() {
                 ". Before every move run the blunder check: checks, captures, threats. What is attacked? " +
                 "This pattern is super important because it already cost you " + m.cpLoss + "cp in a real game.",
             rating = (1500 + m.cpLoss / 2).coerceIn(1500, 2400),
-            targetMoves = if (m.cpLoss >= 400) 5 else 4)
+            targetMoves = when { m.cpLoss >= 600 -> 10; m.cpLoss >= 300 -> 8; else -> 6 })
         when (puzzleKind) {
             PuzzleKind.BLUNDER -> {
                 val pool = unsolvedMistakes.ifEmpty { mistakes }
@@ -1978,6 +2019,88 @@ class MainActivity : Activity() {
         }
     }
 
+
+    // ---------- v9 long-puzzle aspects, checkpoints, lessons ----------
+    private fun puzzleAspect(pz: Puzzle): String = when (pz.type) {
+        "Hanging piece" -> "Calculation + blunder check (undefended pieces)"
+        "Missed tactic" -> "Tactics (checks, captures, threats)"
+        "Opening principle" -> "Opening (development, centre, king safety)"
+        "Endgame technique", "Endgame" -> "Endgame technique (king activity, rook play, promotion)"
+        "Positional / calculation" -> "Strategy + calculation (candidate moves, weak squares)"
+        "Tactics" -> "Tactics (fork, pin, skewer, discovered attack, mate patterns)"
+        "Opening" -> "Opening (weak squares, development, king safety)"
+        "Blunder" -> "Blunder prevention (safety check before every move)"
+        "Advantage" -> "Advantage conversion (finish winning positions, no counterplay)"
+        else -> pz.type + " (calculation and pattern recognition)"
+    }
+
+    private fun puzzleProgressText(doneUserMoves: Int): String {
+        val filled = "█".repeat(doneUserMoves.coerceIn(0, puzzleTargetMoves))
+        val empty = "░".repeat((puzzleTargetMoves - doneUserMoves).coerceAtLeast(0))
+        return "Progress: move " + (doneUserMoves + 1).coerceAtMost(puzzleTargetMoves) +
+            " of " + puzzleTargetMoves + "  [" + filled + empty + "]"
+    }
+
+    private fun puzzleCheckpointText(pz: Puzzle, doneUserMoves: Int): String = when (doneUserMoves) {
+        2 -> "You found the idea. Now verify: is your king safe, what is attacked, " +
+            "and what is the opponent's best counter-threat? Aspect: " + puzzleAspect(pz) + "."
+        4 -> "Halfway. Do not relax: winning positions are lost here. Re-scan checks, " +
+            "captures and threats, and improve your worst-placed piece before pushing on."
+        else -> "Conversion phase. Trade pieces when ahead, push passed pawns, bring your " +
+            "king in, and watch stalemate/back-rank tricks until the position is finished."
+    }
+
+    private fun puzzleLessonText(pz: Puzzle): String = when (pz.type) {
+        "Hanging piece" -> "The pattern is not the capture, it is the missing safety check. " +
+            "Before every move ask: what changed, what is attacked, what checks exist? " +
+            "One undefended piece decides club games more than any opening."
+        "Missed tactic" -> "Tactics appear when pieces are undefended, kings are exposed, " +
+            "or two targets line up. Scan checks first, then captures, then threats - " +
+            "in that order, every move, until it is automatic."
+        "Opening principle" -> "Opening losses come from moving the same piece twice, " +
+            "leaving the king in the centre, and grabbing pawns while undeveloped. " +
+            "Develop knights and bishops, castle, connect rooks, then fight for the centre."
+        "Endgame technique", "Endgame" -> "Endgames are technique, not luck: active king, " +
+            "rook behind the passed pawn, Lucena bridge, Philidor wall, opposition. " +
+            "Learn the pattern once and you win or draw it forever."
+        "Positional / calculation" -> "Quiet positions need candidate moves: list 2-3, " +
+            "calculate forcing replies to a quiet position, then judge piece activity, " +
+            "weak squares and pawn structure. Do not play the first move you see."
+        "Advantage" -> "Being winning is not won. Convert by trading pieces (not pawns), " +
+            "stopping counterplay first, and using forcing checks only when they finish. " +
+            "Stalemate and back-rank tricks are how won games are thrown away."
+        "Blunder" -> "Most blunders are one-move blindness: a piece attacked, a check missed, " +
+            "a defender removed. The blunder check takes five seconds and saves whole games."
+        "Opening" -> "Weak squares like f7 and open king diagonals decide openings. " +
+            "Develop with threats, castle early, and never push f/g pawns without a reason."
+        else -> "Name the pattern out loud - fork, pin, skewer, discovered attack, mate net. " +
+            "Patterns you can name are patterns you will spot in your own games under time pressure."
+    }
+
+    private fun puzzleRememberText(pz: Puzzle): String =
+        "1. Checks, captures, threats - every move.\n" +
+        "2. What is attacked? What is undefended? Is my king safe?\n" +
+        "3. Candidate moves first, calculate forcing lines, then decide.\n" +
+        "4. When ahead: trade pieces, stop counterplay, convert patiently.\n" +
+        "5. This exact aspect (" + puzzleAspect(pz) + ") already cost you a real game - " +
+        "spot it next time before your opponent does."
+
+    private fun puzzleCourseTitle(pz: Puzzle): String = when (pz.type) {
+        "Opening principle", "Opening" -> "Famous Openings"
+        "Endgame technique", "Endgame", "Advantage" -> "Endgames"
+        "Positional / calculation" -> "Strategy"
+        "Hanging piece", "Blunder" -> "Grandmaster Habits"
+        else -> "Tactics Mastery"
+    }
+
+    private fun openRelatedLesson(pz: Puzzle) {
+        val title = puzzleCourseTitle(pz)
+        val ci = Content.courses.indexOfFirst { it.title == title }.coerceAtLeast(0)
+        val course = Content.courses[ci]
+        if (course.lessons.isNotEmpty()) openLesson(ci, 0, course.lessons[0])
+        else showPage(Page.LEARN)
+    }
+
     private fun retryPuzzle() {
         val pz = currentPuzzle ?: run { nextPuzzle(); return }
         loadPuzzle(pz, puzzleFromMistake, "Retry: same position. Find the best move.")
@@ -2023,10 +2146,10 @@ class MainActivity : Activity() {
         val targetMoves = puzzleTargetMoves
         puzzleExecutor.execute {
             // v8 tough: deep check, only near-best accepted at every stage.
-            val (bestScore, engineBest, _) = ChessEngine.searchTimed(state, 650L, 32, contempt = 10)
+            val (bestScore, engineBest, _) = ChessEngine.searchTimed(state, 900L, 32, contempt = 10)
             val playedScore = ChessEngine.moveScore(state, move, 4)
             val loss = if (state.whiteToMove) bestScore - playedScore else playedScore - bestScore
-            val correct = (stage == 0 && move.uci() == pz.solutionUci) || loss <= 30 ||
+            val correct = (stage == 0 && move.uci() == pz.solutionUci) || loss <= 25 ||
                 (engineBest != null && move.uci() == engineBest.uci())
             val afterUser = if (correct) ChessEngine.makeMove(state, move) else state
             val oppMoves = if (correct) ChessEngine.legalMoves(afterUser) else emptyList()
@@ -2035,7 +2158,7 @@ class MainActivity : Activity() {
             var oppReply: Move? = null
             var afterOpp: ChessState? = null
             if (correct && stage + 1 < targetMoves && oppMoves.isNotEmpty()) {
-                val reply = ChessEngine.searchTimed(afterUser, 450L, 32, contempt = 10).second
+                val reply = ChessEngine.searchTimed(afterUser, 700L, 32, contempt = 10).second
                 if (reply != null) {
                     oppReply = reply
                     afterOpp = ChessEngine.makeMove(afterUser, reply)
@@ -2058,10 +2181,10 @@ class MainActivity : Activity() {
                         handler.postDelayed({ if (puzzleKind == PuzzleKind.RUSH) nextPuzzle() }, 900L)
                         return@post
                     }
-                    setStatus("✖ Not the best move (loss ${loss}cp). Only near-best moves accepted. Try again.")
+                    setStatus("✖ Not the best move (loss ${loss}cp). Only near-best moves (within 25cp) accepted. Try again.")
                     puzzleView.text = pz.title +
                         "\n✖ Wrong move $playedSan (loss ${loss}cp). This is a tough long puzzle: " +
-                        "only the best move (within 30cp) continues. Position unchanged. " +
+                        "only the best move (within 25cp) continues. Position unchanged. " +
                         "Progress: move ${stage + 1} of $targetMoves. Think checks, captures, threats, then tap your piece again."
                     refresh()
                     showPopup(
@@ -2090,10 +2213,13 @@ class MainActivity : Activity() {
                     displayState = afterOpp
                     lastMove = oppReply
                     puzzleStage = stage + 1
+                    val checkpoint = if (puzzleStage in setOf(2, 4, 6))
+                        "\n🏁 CHECKPOINT ${puzzleStage / 2}: " + puzzleCheckpointText(pz, puzzleStage)
+                    else ""
                     puzzleView.text = "✔ Correct: $playedSan. Opponent replied $oppSan.\n" +
-                        "Progress: move ${puzzleStage + 1} of $targetMoves. " +
+                        puzzleProgressText(puzzleStage) + checkpoint + "\n" +
                         "Sequence so far: " + puzzlePlayedSans.joinToString(" ") + "\n" +
-                        "Now find the next best move. Only near-best moves are accepted."
+                        "Now find the next best move. Only near-best moves (within 25cp) are accepted."
                     setStatus("✔ $playedSan correct (${stage + 1}/$targetMoves). Opponent played $oppSan. Your move again.")
                     refresh()
                     return@post
@@ -2117,21 +2243,33 @@ class MainActivity : Activity() {
                     handler.postDelayed({ if (puzzleKind == PuzzleKind.RUSH) nextPuzzle() }, 700L)
                     return@post
                 }
-                puzzleView.text = "✔ Solved the long puzzle. Sequence: " +
+                val userMovesDone = stage + 1
+                val earlyEnd = if (userMovesDone < targetMoves)
+                    "\n\nWHY IT ENDED EARLY\nThe position was already decided: " +
+                        "forced mate or no legal opponent reply remained after your move, " +
+                        "so playing more moves would teach nothing. In a real game this is the " +
+                        "conversion point - finish cleanly, do not give counterplay."
+                else ""
+                puzzleView.text = "✔ Solved the long puzzle (" + userMovesDone + " of " +
+                    targetMoves + " best moves, " + puzzlePlayedSans.size + " plies). Sequence: " +
                     puzzlePlayedSans.joinToString(" ") +
                     "\nTap Next Puzzle to continue."
-                setStatus("✔ Long puzzle solved (${puzzlePlayedSans.count { true }} plies shown).")
+                setStatus("✔ Long puzzle solved: $userMovesDone best moves, ${puzzlePlayedSans.size} plies.")
                 refresh()
                 showPopup(
                     "Correct - " + pz.title,
-                    "⭐ Super important puzzle solved. Rating ~$puzzleRating.\n" +
+                    "⭐ Super important long puzzle solved. Rating ~$puzzleRating.\n" +
                         "Your best-move sequence: " + puzzlePlayedSans.joinToString(" ") + "\n" +
                         "Type: " + pz.type + (if (fromMistake) " (from your own game)" else "") +
-                        "\n\nWHY IT WORKS\n" + explanation +
-                        "\n\nRemember this pattern: it is exactly the kind of mistake/miss that decides your games.",
+                        "\nAspect trained: " + puzzleAspect(pz) +
+                        "\n\nWHY IT WORKS\n" + explanation + earlyEnd +
+                        "\n\nMEANINGFUL LESSON\n" + puzzleLessonText(pz) +
+                        "\n\nREMEMBER IN YOUR NEXT GAME\n" + puzzleRememberText(pz) +
+                        "\n\nRelated course: " + puzzleCourseTitle(pz) +
+                        " - open it to lock this pattern in.",
                     "Next Puzzle", { nextPuzzle(); scrollToTop() },
-                    "Train Hub", { showPage(Page.TRAIN) },
-                    bodyHeightDp = 360
+                    "Open Related Lesson", { openRelatedLesson(pz) },
+                    bodyHeightDp = 520
                 )
             }
         }
@@ -2149,10 +2287,10 @@ class MainActivity : Activity() {
                 "Analyse A Game") { showPage(Page.ANALYSE) }
         } else {
         addCard(trainLayout, "♟ Puzzle Trainer" + (weak?.let { " - Weakness: $it" } ?: ""),
-            "Tough long puzzles from your own mistakes first: 4-5 best moves in a row, rating shown, only near-best accepted. Move pieces on the board.",
+            "Long effective puzzles from your own games: 6-10 best moves in a row with best opponent replies, checkpoints, and a full lesson at the end. Only near-best accepted.",
             "Start Puzzle Trainer") { startPuzzle(PuzzleKind.NORMAL) }
         addCard(trainLayout, "🛡 Blunder Preventer",
-            "Your biggest recorded blunders as long tough puzzles (4-5 best moves). Mistakes recorded: " +
+            "Your biggest recorded blunders as long tough puzzles (6-10 best moves, lesson at the end). Mistakes recorded: " +
                 loadMistakes().size + ".",
             "Prevent My Blunders") { startPuzzle(PuzzleKind.BLUNDER) }
         addCard(trainLayout, "♜ Endgame Trainer",
@@ -2166,13 +2304,6 @@ class MainActivity : Activity() {
             "Winning positions you must convert cleanly. No counterplay, no stalemate, finish the job.",
             "Convert Advantages") { startPuzzle(PuzzleKind.ADVANTAGE) }
         }
-        addCard(trainLayout, "♝ Courses & Lessons",
-            "Progress  " + barText(lessonsDone(), totalLessons()) +
-                "\nOpenings, tactics, strategy, endgames, famous players, GM habits.",
-            "Open Courses") { showPage(Page.LEARN) }
-        addCard(trainLayout, "♜ Techniques & Knowledge",
-            "Grandmaster course chapters in clear pages, readable inside the app.",
-            "Read Techniques") { buildTechniques(); showPage(Page.TECHNIQUES) }
     }
 
     private fun buildAnalyse() {
@@ -2236,7 +2367,7 @@ class MainActivity : Activity() {
                 "In the game you played " + m.playedUci + ". The best move was " + m.bestUci +
                     ". Train this exact mistake now while it is fresh, then return to the live reports.",
                 rating = (1550 + m.cpLoss / 2).coerceIn(1550, 2450),
-                targetMoves = if (m.cpLoss >= 400) 5 else 4)
+                targetMoves = when { m.cpLoss >= 600 -> 10; m.cpLoss >= 300 -> 8; else -> 6 })
         }
     }
 
@@ -3838,6 +3969,10 @@ class MainActivity : Activity() {
         )
         intro.setPadding(0, 0, 0, dp(10))
         coursesLayout.addView(intro)
+        // v9: Techniques entry lives only in Learn (removed from Train).
+        addCard(coursesLayout, "♜ Techniques & Knowledge",
+            "Grandmaster course chapters, readable inside the app. Knowledge only - puzzles are in Train.",
+            "Read Techniques") { buildTechniques(); showPage(Page.TECHNIQUES) }
         Content.courses.forEachIndexed { ci, course ->
             val headerBox = LinearLayout(this)
             headerBox.orientation = LinearLayout.VERTICAL
