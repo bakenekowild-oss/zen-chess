@@ -11,8 +11,8 @@ android {
         applicationId = "com.zen.chess"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "10.0"
+        versionCode = 14
+        versionName = "11.0"
     }
 
     buildTypes {

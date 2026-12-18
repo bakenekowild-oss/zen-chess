@@ -191,3 +191,7 @@ git push
   NNUE network and years of tuning are far stronger. Integrating the real
   Stockfish binary is legally possible under GPLv3 (with licence/source
   obligations and a native build per CPU architecture); it is not bundled here.
+
+## v11 (2026-12-18)
+- Analyse range select: latest-100 games, sliders + presets 1-20 / 21-50 / 51-100 / 1-100 (1 = most recent). Only selected range analysed.
+- Mistakes practical: each game card lists top 5 mistakes; tap one -> board animates played move vs best move, then you play best line vs AI from that position.

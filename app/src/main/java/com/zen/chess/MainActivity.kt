@@ -31,6 +31,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
@@ -171,6 +172,12 @@ class MainActivity : Activity() {
     private lateinit var chessComPanel: LinearLayout
     private lateinit var chessComLayout: LinearLayout
     private lateinit var chessComUserEdit: EditText
+    // v11: selectable latest-100 range (1 = most recent game)
+    private lateinit var rangeStartBar: SeekBar
+    private lateinit var rangeEndBar: SeekBar
+    private lateinit var rangeLabel: TextView
+    private lateinit var analyseRangeButton: Button
+    private var mistakeAnimToken: Int = 0
     private lateinit var batchProgress: ProgressBar
     private lateinit var batchStatusView: TextView
     // v5.1: live progressive batch report (updated after every game)
@@ -507,18 +514,48 @@ class MainActivity : Activity() {
         chessComPanel = panel()
         val ccInfo = label(
             "Enter your Chess.com username once. Password is NEVER needed.\n" +
-                "Tap Analyse All Games: the app fetches your latest 100 games and analyses EVERY game automatically (about 10-15 minutes, keep phone charging; Cancel gives a partial report). " +
+                "Select a range of your latest 100 games below (1 = most recent, e.g. 1-20 or 21-50), then tap Analyse: only that range is analysed automatically. Smaller range = much faster. Cancel gives a partial report. " +
                 "Each game's report appears below as soon as that game finishes - game 1, then 2, then 3 - with a live running summary. " +
                 "Tap any finished game to review it while the rest keep analysing in the background.",
             14f, Color.parseColor("#F3F6FB"))
         ccInfo.setPadding(0, 0, 0, dp(10)); chessComPanel.addView(ccInfo)
         chessComUserEdit = editBox("Chess.com username", prefs.getString("chesscom_username", "") ?: "", 1)
         chessComPanel.addView(chessComUserEdit)
+        // v11: SELECT which games of latest 100 to analyse (1 = most recent).
+        rangeLabel = label("", 15f, Color.parseColor("#E3B341"), true)
+        rangeLabel.setPadding(0, dp(12), 0, dp(2)); chessComPanel.addView(rangeLabel)
+        chessComPanel.addView(label("Game 1 = most recent. Drag sliders or tap a preset:", 13f, Color.parseColor("#A8B8CC")))
+        rangeStartBar = SeekBar(this); rangeStartBar.max = 99
+        rangeStartBar.progress = (prefs.getInt("analyse_range_start", 1) - 1).coerceIn(0, 99)
+        chessComPanel.addView(label("From game:", 13f, Color.parseColor("#F3F6FB")))
+        chessComPanel.addView(rangeStartBar)
+        rangeEndBar = SeekBar(this); rangeEndBar.max = 99
+        rangeEndBar.progress = (prefs.getInt("analyse_range_end", 100) - 1).coerceIn(0, 99)
+        chessComPanel.addView(label("To game:", 13f, Color.parseColor("#F3F6FB")))
+        chessComPanel.addView(rangeEndBar)
+        val presetRow = LinearLayout(this); presetRow.orientation = LinearLayout.HORIZONTAL
+        presetRow.setPadding(0, dp(6), 0, 0)
+        for ((txt, a, b) in listOf(Triple("1-20",1,20), Triple("21-50",21,50), Triple("51-100",51,100), Triple("1-100",1,100))) {
+            presetRow.addView(actionButton(txt) { setAnalyseRange(a, b) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        chessComPanel.addView(presetRow)
+        val rangeListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) syncAnalyseRange(bar === rangeStartBar)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        }
+        rangeStartBar.setOnSeekBarChangeListener(rangeListener)
+        rangeEndBar.setOnSeekBarChangeListener(rangeListener)
         val ccRow = LinearLayout(this); ccRow.orientation = LinearLayout.HORIZONTAL
         ccRow.setPadding(0, dp(10), 0, 0)
-        ccRow.addView(actionButton("Analyse All Games", true) {
+        analyseRangeButton = actionButton("Analyse Games", true) {
             fetchChessComGames(chessComUserEdit.text.toString().trim())
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+        }
+        ccRow.addView(analyseRangeButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+        syncAnalyseRange(true)
         ccRow.addView(actionButton("Cancel") {
             batchCancelled = true
             batchStatusView.text = "Cancelling after current game... Finished game reports below are kept."
@@ -912,6 +949,7 @@ class MainActivity : Activity() {
     // ---------- Game flow ----------
 
     private fun newGame() {
+        mistakeAnimToken++
         mode = Mode.PLAY
         gameState = ChessEngine.startPosition()
         displayState = gameState
@@ -2773,6 +2811,97 @@ class MainActivity : Activity() {
         val analysis: GameAnalysis
     )
 
+    // v11 range helpers
+    private fun analyseRange(): Pair<Int, Int> {
+        var a = prefs.getInt("analyse_range_start", 1).coerceIn(1, 100)
+        var b = prefs.getInt("analyse_range_end", 100).coerceIn(1, 100)
+        if (a > b) { val t = a; a = b; b = t }
+        return a to b
+    }
+    private fun setAnalyseRange(a: Int, b: Int) {
+        if (::rangeStartBar.isInitialized) rangeStartBar.progress = (a - 1).coerceIn(0, 99)
+        if (::rangeEndBar.isInitialized) rangeEndBar.progress = (b - 1).coerceIn(0, 99)
+        syncAnalyseRange(true)
+    }
+    private fun syncAnalyseRange(fromStart: Boolean) {
+        if (!::rangeStartBar.isInitialized || !::rangeEndBar.isInitialized) return
+        var a = rangeStartBar.progress + 1
+        var b = rangeEndBar.progress + 1
+        if (a > b) { if (fromStart) b = a else a = b
+            rangeStartBar.progress = a - 1; rangeEndBar.progress = b - 1 }
+        prefs.edit().putInt("analyse_range_start", a).putInt("analyse_range_end", b).apply()
+        val n = b - a + 1
+        if (::rangeLabel.isInitialized)
+            rangeLabel.text = "Analyse games $a-$b of latest 100  ($n game" + (if (n == 1) "" else "s") + ")"
+        if (::analyseRangeButton.isInitialized)
+            analyseRangeButton.text = "Analyse Games $a-$b"
+    }
+
+    // v11: PRACTICAL mistake on board - animate played vs best, then user
+    // plays the best line from that exact position against the AI.
+    private fun openMistakePractical(e: ReviewEntry, opponent: String) {
+        val token = ++mistakeAnimToken
+        clearReviewReplay()
+        mode = Mode.PLAY; vsAi = true
+        userWhite = e.whiteMoved; whiteBottom = e.whiteMoved
+        gameState = e.stateBefore.copy(); displayState = gameState
+        historyStates.clear(); historySans.clear(); historyMoves.clear()
+        gameOver = false; gameResult = ""; selectedSquare = -1
+        lastMove = null; hintMove = null; thinking = true // block input during animation
+        showPage(Page.PLAY); scrollToTop(); refresh()
+        val moveLabel = e.moveNumber.toString() + (if (e.whiteMoved) ". " else "... ") + e.san + " " + e.symbol
+        turnView.text = "Mistake practical: $moveLabel vs $opponent"
+        setStatus("Your position before $moveLabel. Watch: first your played move ${e.san}, then the best move ${e.bestSan}.")
+        handler.postDelayed({
+            if (token != mistakeAnimToken) return@postDelayed
+            displayState = e.stateAfter.copy(); lastMove = e.played; hintMove = null; refresh()
+            setStatus("You played ${e.san} ${e.symbol} - lost ${e.loss}cp. " + e.explanation)
+        }, 1300L)
+        handler.postDelayed({
+            if (token != mistakeAnimToken) return@postDelayed
+            displayState = e.stateBefore.copy(); lastMove = null; hintMove = e.best; refresh()
+            setStatus("Best was ${e.bestSan} (cyan arrow). Watch it played...")
+        }, 3400L)
+        handler.postDelayed({
+            if (token != mistakeAnimToken) return@postDelayed
+            if (e.best != null) {
+                displayState = ChessEngine.makeMove(e.stateBefore, e.best)
+                lastMove = e.best; hintMove = null; refresh()
+                setStatus("Best move ${e.bestSan} played. Now resetting - YOU play it and continue vs AI.")
+            }
+        }, 4700L)
+        handler.postDelayed({
+            if (token != mistakeAnimToken) return@postDelayed
+            gameState = e.stateBefore.copy(); displayState = gameState
+            lastMove = null; hintMove = e.best; selectedSquare = -1
+            thinking = false; refresh()
+            turnView.text = "Your turn: play ${e.bestSan} (or any move) vs AI"
+            setStatus("PRACTICAL: play the best move ${e.bestSan} yourself (cyan arrow), then AI replies and you continue the best line from your mistake position vs $opponent." +
+                (if (batchRunning) " AI reply may wait until batch analysis finishes/cancelled." else ""))
+        }, 6400L)
+    }
+
+    // v11: mistake buttons for a game card (top mistakes, tap = board practical)
+    private fun addMistakeButtons(card: LinearLayout, r: BatchGameResult) {
+        val opponent = if (r.userWhite) r.game.blackName else r.game.whiteName
+        val mistakes = r.analysis.entries
+            .filter { it.whiteMoved == r.userWhite && it.loss > 100 }
+            .sortedByDescending { it.loss }.take(5)
+        if (mistakes.isEmpty()) return
+        val head = label("⚠ Your mistakes - tap one to see it PRACTICALLY on the board and play the best line vs AI:",
+            13f, Color.parseColor("#E3B341"), true)
+        head.setPadding(0, dp(10), 0, dp(4)); card.addView(head)
+        for (e in mistakes) {
+            val b = actionButton(
+                "▶ " + e.moveNumber + (if (e.whiteMoved) ". " else "... ") + e.san + " " + e.symbol +
+                    " (-" + e.loss + "cp)  →  best " + e.bestSan + "  •  Play vs AI", true
+            ) { openMistakePractical(e, opponent) }
+            b.textSize = 12.5f
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(6); b.layoutParams = lp; card.addView(b)
+        }
+    }
+
     private fun fetchChessComGames(usernameRaw: String) {
         val username = usernameRaw.trim().lowercase()
         if (username.isEmpty() || username.any { it.isWhitespace() }) {
@@ -2843,7 +2972,8 @@ class MainActivity : Activity() {
                     }
                 }
                 games.sortByDescending { it.endTimeSec }
-                val top = games.take(100)
+                val (rangeStart, rangeEnd) = analyseRange()
+                val top = games.take(100).drop(rangeStart - 1).take(rangeEnd - rangeStart + 1)
                 if (top.isEmpty()) throw IllegalStateException("NO_GAMES")
                 // ---- Batch analysis: ALL games, automatically ----
                 val results = mutableListOf<BatchGameResult>()
@@ -2855,7 +2985,7 @@ class MainActivity : Activity() {
                     val userWhite = g.whiteName.equals(username, ignoreCase = true)
                     handler.post {
                         batchProgress.progress = 10 + (index * 85 / top.size)
-                        batchStatusView.text = "Analysing game ${index + 1} of ${top.size}: " +
+                        batchStatusView.text = "Analysing game ${rangeStart + index} (range $rangeStart-$rangeEnd, ${index + 1} of ${top.size}): " +
                             imported.title + "\nThis runs automatically. You can cancel anytime."
                     }
                     val a = analyseGameData(
@@ -2882,10 +3012,10 @@ class MainActivity : Activity() {
                     val doneCount = snapshot.size
                     val totalCount = top.size
                     handler.post {
-                        appendLiveGameReport(username, result, doneCount, totalCount)
+                        appendLiveGameReport(username, result, rangeStart + doneCount - 1, rangeEnd)
                         updateLiveSummary(snapshot, totalCount)
                         batchProgress.progress = 10 + (doneCount * 85 / totalCount.coerceAtLeast(1))
-                        batchStatusView.text = "Game $doneCount of $totalCount report ready below. " +
+                        batchStatusView.text = "Game ${rangeStart + doneCount - 1} report ready below ($doneCount of $totalCount in range). " +
                             "Tap it to review now; analysis continues in the background." +
                             (if (batchCancelled) "\nCancelling after current game..." else "")
                     }
@@ -2958,6 +3088,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         }
         card.addView(btnRow)
+        addMistakeButtons(card, r)
         box.addView(card)
     }
 
@@ -3290,6 +3421,7 @@ class MainActivity : Activity() {
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
             }
             card.addView(btnRow)
+            addMistakeButtons(card, r)
             chessComLayout.addView(card)
         }
         val report = StringBuilder()
